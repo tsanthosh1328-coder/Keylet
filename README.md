@@ -9,12 +9,13 @@ It enumerates over the native USB-C port as a composite device exposing a 64-byt
 
 ## Current status
 
-USB bring-up and composite enumeration are verified on hardware:
+USB enumeration and `CTAPHID` framing are verified on hardware:
 
 - 96 MHz SYSCLK and exact 48 MHz USB clock from the 25 MHz HSE crystal.
 - Onboard `PC13` LED heartbeat (500 ms interval, 100 ms while `PA0` is held).
 - Composite TinyUSB device (`cafe:4004`, `Keylet U2F Token`) with FIDO `0xF1D0` HID (64-byte IN/OUT) and CDC serial output on `/dev/ttyACM0`.
-- `CTAPHID` framing and U2F APDU handling are not implemented yet. See [SPEC.md](SPEC.md) for the full architecture and milestone list.
+- `CTAPHID` framing (`INIT`, single- and multi-packet `PING`, `WINK`, `ERROR`, `MSG` stub returning `0x6D00`, and 500 ms RX timeout), verified with `tools/test_ctaphid.py`.
+- U2F APDU handling (`REGISTER`, `AUTHENTICATE`, `VERSION`) and crypto primitives are not implemented yet. See [SPEC.md](SPEC.md) for the full architecture and milestone list.
 
 ## Hardware requirements
 

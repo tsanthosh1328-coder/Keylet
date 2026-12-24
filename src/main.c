@@ -1,5 +1,6 @@
 #include <string.h>
 #include "board.h"
+#include "ctaphid.h"
 #include "tusb.h"
 
 static void SystemClock_Config(void);
@@ -16,35 +17,41 @@ int main(void)
 
     LED_OFF();
 
-    /* Initialize TinyUSB device stack on root hub port 0 (USB_OTG_FS) */
+    ctaphid_init();
     tusb_init();
 
     uint32_t last_blink = HAL_GetTick();
-    uint32_t last_log   = HAL_GetTick();
 
     while (1) {
         tud_task();
+        ctaphid_task();
 
-        /* Heartbeat: faster blink while PA0 is held */
-        uint32_t period_ms = BTN_PRESSED() ? 100U : 500U;
-        if ((HAL_GetTick() - last_blink) >= period_ms) {
-            last_blink = HAL_GetTick();
-            LED_TOGGLE();
-        }
-
-        /* Simple CDC debug heartbeat once mounted */
-        if (tud_cdc_connected() && (HAL_GetTick() - last_log) >= 2000U) {
-            last_log = HAL_GetTick();
-            char const msg[] = "Keylet alive (HID 0xF1D0 + CDC)\r\n";
-            tud_cdc_write(msg, sizeof(msg) - 1U);
-            tud_cdc_write_flush();
+        /* Idle heartbeat (yields PC13 to CTAPHID_WINK when active) */
+        if (!ctaphid_is_winking()) {
+            uint32_t period_ms = BTN_PRESSED() ? 100U : 500U;
+            if ((HAL_GetTick() - last_blink) >= period_ms) {
+                last_blink = HAL_GetTick();
+                LED_TOGGLE();
+            }
         }
     }
 }
 
 /*---------------------------------------------------------------------------
- * TinyUSB HID callbacks (Milestone 2 will route packets into ctaphid.c)
+ * TinyUSB callbacks
  *---------------------------------------------------------------------------*/
+
+void tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts)
+{
+    (void)itf;
+    (void)rts;
+
+    if (dtr) {
+        char const banner[] = "Keylet ready (CTAPHID 0xF1D0 + CDC)\r\n";
+        tud_cdc_write(banner, sizeof(banner) - 1U);
+        tud_cdc_write_flush();
+    }
+}
 
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id,
                                hid_report_type_t report_type,
@@ -66,12 +73,16 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
     (void)report_id;
     (void)report_type;
 
-    if (tud_cdc_connected() && bufsize > 0U) {
-        char const msg[] = "HID OUT packet received\r\n";
-        tud_cdc_write(msg, sizeof(msg) - 1U);
-        tud_cdc_write_flush();
-    }
-    (void)buffer;
+    ctaphid_rx_packet(buffer, bufsize);
+}
+
+void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_t len)
+{
+    (void)instance;
+    (void)report;
+    (void)len;
+
+    ctaphid_tx_complete();
 }
 
 /*---------------------------------------------------------------------------
