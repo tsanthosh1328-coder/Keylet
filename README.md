@@ -1,6 +1,6 @@
 # Keylet
 
-A hobby **U2F (CTAP1) hardware security key** built on the STM32F411CEU6 (Black Pill V2.0) with PlatformIO (`stm32cube`) and TinyUSB.
+An **U2F (CTAP1) hardware security key** built on the STM32F411CEU6 (Black Pill V2.0) with PlatformIO (`stm32cube`) and TinyUSB.
 
 Plug it into USB-C, tap the onboard `KEY` button (`PA0`), and use it as a hardware 2FA security key in Chromium-based browsers and Firefox.
 
@@ -18,7 +18,7 @@ Plug it into USB-C, tap the onboard `KEY` button (`PA0`), and use it as a hardwa
 
 ## Hardware
 
-Just a bare **WeAct Studio Black Pill V2.0 (`STM32F411CEU6`)**, an **ST-Link V2** for flashing, and a data-capable **USB-C cable**. No external components needed.
+Just a bare **Black Pill V2.0 (`STM32F411CEU6`)**, an **ST-Link V2** for flashing, and a data-capable **USB-C cable**. No external components needed.
 
 > [!WARNING]
 > Do not power the Black Pill from ST-Link `3.3 V` and USB-C at the same time.
@@ -56,13 +56,25 @@ To inspect debug logs, run `pio device monitor` and press Enter.
 
 ## Trying it in a browser
 
-Tested on **Brave** at [webauthn.io](https://webauthn.io). Open Advanced Settings and select:
-
-- **Registration:** User Verification `Discouraged`, Attachment `Cross-Platform`, Discoverable Credential `Discouraged`, Attestation `None`, Algorithms `ES256` only, Hint `Security Key`.
-- **Authentication:** User Verification `Discouraged`, Hint `Security Key`.
+Keylet works as a plug-and-play USB security key on **Linux, Windows, and macOS** (no drivers needed; only Linux needs the udev rule above). The `tools/test_*.py` scripts use Linux `/dev/hidraw*` directly.
 
 On real websites, Keylet works anywhere **hardware 2FA security keys** (password + tap) are accepted. Passwordless **passkeys** require CTAP2/FIDO2 (`CTAPHID_CBOR`), which is not implemented yet.
 
 ## Documentation
 
 See [SPEC.md](SPEC.md) for the pinout, clock tree, `CTAPHID`/U2F protocol overview, Flash layout, and security notes.
+
+## Built with
+
+- [PlatformIO](https://platformio.org/) (`stm32cube`)
+- [TinyUSB](https://github.com/hathach/tinyusb) (`v0.21.0`)
+- [micro-ecc](https://github.com/kmackay/micro-ecc) (P-256 ECDSA)
+
+## License
+
+MIT - see [LICENSE](LICENSE) for details.
+
+## Author
+
+Santhosh - EE Student, IIT Bombay  
+[github.com/tsanthosh1328-coder](https://github.com/tsanthosh1328-coder)
