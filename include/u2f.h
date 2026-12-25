@@ -1,6 +1,7 @@
 #ifndef KEYLET_U2F_H
 #define KEYLET_U2F_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* U2F (CTAP1) APDU instruction codes */
@@ -26,5 +27,8 @@
 #define U2F_SW_WRONG_LENGTH         0x6700U
 #define U2F_SW_CLA_NOT_SUPPORTED    0x6E00U
 #define U2F_SW_INS_NOT_SUPPORTED    0x6D00U
+
+/* Fail-closed readiness gate: call after storage_init() and crypto_self_test(). */
+void u2f_set_ready(bool ready);
 
 #endif /* KEYLET_U2F_H */

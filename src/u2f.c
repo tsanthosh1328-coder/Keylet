@@ -7,6 +7,13 @@
 #include <stdbool.h>
 #include <string.h>
 
+static bool u2f_ready = false;
+
+void u2f_set_ready(bool ready)
+{
+    u2f_ready = ready;
+}
+
 static uint16_t write_sw(uint8_t *resp, uint16_t sw)
 {
     resp[0] = (uint8_t)((sw >> 8) & 0xFFU);
@@ -74,28 +81,30 @@ static bool unwrap_key_handle(uint8_t const app_param[U2F_APP_PARAM_SIZE],
 static bool parse_apdu_data(uint8_t const *req, uint16_t req_len,
                             uint8_t const **data_out, uint16_t *data_len_out)
 {
-    if (req_len == 4U) {
+    if (req_len == 4U || (req_len == 5U && req[4] == 0x00U)) {
         *data_out     = NULL;
         *data_len_out = 0U;
         return true;
     }
     if (req_len >= 7U && req[4] == 0x00U) {
         uint16_t lc = (uint16_t)(((uint16_t)req[5] << 8) | req[6]);
-        if ((uint32_t)(7U + lc) > req_len) {
-            return false;
+        uint32_t end = 7U + lc;
+        if (end == req_len || end + 2U == req_len) {
+            *data_out     = (lc > 0U) ? &req[7] : NULL;
+            *data_len_out = lc;
+            return true;
         }
-        *data_out     = &req[7];
-        *data_len_out = lc;
-        return true;
+        return false;
     }
-    if (req_len >= 5U) {
+    if (req_len >= 5U && req[4] != 0x00U) {
         uint16_t lc = req[4];
-        if ((uint32_t)(5U + lc) > req_len) {
-            return false;
+        uint32_t end = 5U + lc;
+        if (end == req_len || end + 1U == req_len) {
+            *data_out     = &req[5];
+            *data_len_out = lc;
+            return true;
         }
-        *data_out     = &req[5];
-        *data_len_out = lc;
-        return true;
+        return false;
     }
     return false;
 }
@@ -121,6 +130,7 @@ static uint16_t handle_register(uint8_t const *data, uint16_t data_len,
     uint8_t pub[CRYPTO_P256_PUB_SIZE];
     uint8_t priv[CRYPTO_P256_PRIV_SIZE];
     if (!crypto_p256_keygen(pub, priv)) {
+        crypto_memzero(priv, sizeof(priv));
         return write_sw(resp, U2F_SW_WRONG_DATA);
     }
 
@@ -302,9 +312,15 @@ uint16_t ctaphid_handle_msg(uint8_t const *req, uint16_t req_len,
     }
 
     case U2F_INS_REGISTER:
+        if (!u2f_ready) {
+            return write_sw(resp, U2F_SW_WRONG_DATA);
+        }
         return handle_register(data, data_len, resp, resp_max);
 
     case U2F_INS_AUTHENTICATE:
+        if (!u2f_ready) {
+            return write_sw(resp, U2F_SW_WRONG_DATA);
+        }
         return handle_authenticate(p1, data, data_len, resp, resp_max);
 
     default:

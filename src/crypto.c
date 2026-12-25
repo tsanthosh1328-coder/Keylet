@@ -403,7 +403,7 @@ static uint32_t sample_adc_noise(void)
 
     __HAL_RCC_ADC1_CLK_ENABLE();
 
-    /* Wake internal temperature sensor & set shortest sample time for noise */
+    /* Wake internal temperature sensor and wait >t_START (~20 us at 96 MHz) */
     ADC->CCR |= ADC_CCR_TSVREFE;
     ADC1->CR1 = 0U;
     ADC1->CR2 = ADC_CR2_ADON;
@@ -411,14 +411,21 @@ static uint32_t sample_adc_noise(void)
     ADC1->SQR1 = 0U;          /* 1 conversion */
     ADC1->SQR3 = 18U;         /* Channel 18: internal temp sensor */
 
-    for (uint32_t bit = 0U; bit < 32U; ++bit) {
+    for (volatile uint32_t d = 0U; d < 2000U; ++d) {
+        __NOP();
+    }
+
+    /* Discard first 4 settling conversions, then collect 32 LSB noise bits */
+    for (uint32_t bit = 0U; bit < 36U; ++bit) {
         ADC1->CR2 |= ADC_CR2_SWSTART;
         uint32_t guard = 50000U;
         while (((ADC1->SR & ADC_SR_EOC) == 0U) && (--guard > 0U)) {
             /* wait for end of conversion */
         }
         uint32_t sample = ADC1->DR;
-        noise = (noise << 1) ^ (sample & 1U) ^ ((SysTick->VAL & 1U));
+        if (bit >= 4U) {
+            noise = (noise << 1) ^ (sample & 1U) ^ ((SysTick->VAL & 1U));
+        }
     }
 
     /* Power down ADC1 and internal sensor */

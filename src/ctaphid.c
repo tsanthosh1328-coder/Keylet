@@ -158,7 +158,7 @@ static void tx_try_send_packet(void)
 static bool tx_start(uint32_t cid, uint8_t cmd,
                      uint8_t const *payload, uint16_t len)
 {
-    if (len > CTAPHID_MAX_PAYLOAD_SIZE) {
+    if (tx.active || len > CTAPHID_MAX_PAYLOAD_SIZE) {
         return false;
     }
     tx.active    = true;

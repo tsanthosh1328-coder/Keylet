@@ -5,6 +5,7 @@
 #include "ctaphid.h"
 #include "storage.h"
 #include "tusb.h"
+#include "u2f.h"
 
 static void SystemClock_Config(void);
 static void GPIO_Init(void);
@@ -54,6 +55,8 @@ int main(void)
 
     init_step = 3U;
     crypto_ok = crypto_self_test();
+
+    u2f_set_ready(storage_ok && crypto_ok);
 
     init_step = 4U;
 
