@@ -12,6 +12,9 @@
 #define CRYPTO_P256_PUB_SIZE    64U  /* raw X(32) || Y(32) */
 #define CRYPTO_P256_SIG_SIZE    64U  /* raw R(32) || S(32) */
 
+/* Non-elidable secret memory wipe (volatile loop + compiler barrier). */
+void crypto_memzero(void *ptr, size_t len);
+
 /* SHA-256 streaming context */
 typedef struct {
     uint32_t state[8];

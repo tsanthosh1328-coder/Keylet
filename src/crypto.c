@@ -5,6 +5,19 @@
 #include <string.h>
 
 /*---------------------------------------------------------------------------
+ * Non-elidable secret wipe (resists dead-store elimination at -O1/-O2/-Os)
+ *---------------------------------------------------------------------------*/
+__attribute__((noinline))
+void crypto_memzero(void *ptr, size_t len)
+{
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    while (len-- > 0U) {
+        *p++ = 0U;
+    }
+    __asm__ volatile("" : : "r"(ptr) : "memory");
+}
+
+/*---------------------------------------------------------------------------
  * SHA-256 (FIPS 180-4)
  *---------------------------------------------------------------------------*/
 static const uint32_t sha256_k[64] = {
@@ -132,6 +145,7 @@ void crypto_sha256(uint8_t const *data, size_t len, uint8_t out[CRYPTO_SHA256_SI
     crypto_sha256_init(&ctx);
     crypto_sha256_update(&ctx, data, len);
     crypto_sha256_final(&ctx, out);
+    crypto_memzero(&ctx, sizeof(ctx));
 }
 
 void crypto_hmac_sha256(uint8_t const *key, size_t key_len,
@@ -165,6 +179,12 @@ void crypto_hmac_sha256(uint8_t const *key, size_t key_len,
     crypto_sha256_update(&ctx, opad, sizeof(opad));
     crypto_sha256_update(&ctx, inner, sizeof(inner));
     crypto_sha256_final(&ctx, out);
+
+    crypto_memzero(k_pad, sizeof(k_pad));
+    crypto_memzero(ipad, sizeof(ipad));
+    crypto_memzero(opad, sizeof(opad));
+    crypto_memzero(inner, sizeof(inner));
+    crypto_memzero(&ctx, sizeof(ctx));
 }
 
 /*---------------------------------------------------------------------------
@@ -291,6 +311,8 @@ void crypto_aes128_encrypt_block(uint8_t const key[CRYPTO_AES128_KEY_SIZE],
         aes_add_round_key(s, &rk[round * 16]);
     }
     memcpy(out, s, 16);
+    crypto_memzero(rk, sizeof(rk));
+    crypto_memzero(s, sizeof(s));
 }
 
 void crypto_aes128_decrypt_block(uint8_t const key[CRYPTO_AES128_KEY_SIZE],
@@ -328,6 +350,8 @@ void crypto_aes128_decrypt_block(uint8_t const key[CRYPTO_AES128_KEY_SIZE],
         }
     }
     memcpy(out, s, 16);
+    crypto_memzero(rk, sizeof(rk));
+    crypto_memzero(s, sizeof(s));
 }
 
 void crypto_aes128_cbc_encrypt(uint8_t const key[CRYPTO_AES128_KEY_SIZE],
@@ -337,13 +361,15 @@ void crypto_aes128_cbc_encrypt(uint8_t const key[CRYPTO_AES128_KEY_SIZE],
     uint8_t prev[16];
     uint8_t blk[16];
     memcpy(prev, iv, 16);
-    for (size_t off = 0; off + 16U <= len; off += 16U) {
-        for (int i = 0; i < 16; ++i) {
+    for (size_t off = 0U; off + 16U <= len; off += 16U) {
+        for (size_t i = 0U; i < 16U; ++i) {
             blk[i] = (uint8_t)(in[off + i] ^ prev[i]);
         }
         crypto_aes128_encrypt_block(key, blk, &out[off]);
         memcpy(prev, &out[off], 16);
     }
+    crypto_memzero(prev, sizeof(prev));
+    crypto_memzero(blk, sizeof(blk));
 }
 
 void crypto_aes128_cbc_decrypt(uint8_t const key[CRYPTO_AES128_KEY_SIZE],
@@ -353,32 +379,70 @@ void crypto_aes128_cbc_decrypt(uint8_t const key[CRYPTO_AES128_KEY_SIZE],
     uint8_t prev[16];
     uint8_t dec[16];
     memcpy(prev, iv, 16);
-    for (size_t off = 0; off + 16U <= len; off += 16U) {
+    for (size_t off = 0U; off + 16U <= len; off += 16U) {
         crypto_aes128_decrypt_block(key, &in[off], dec);
-        for (int i = 0; i < 16; ++i) {
+        for (size_t i = 0U; i < 16U; ++i) {
             out[off + i] = (uint8_t)(dec[i] ^ prev[i]);
         }
         memcpy(prev, &in[off], 16);
     }
+    crypto_memzero(prev, sizeof(prev));
+    crypto_memzero(dec, sizeof(dec));
 }
 
 /*---------------------------------------------------------------------------
- * Hobby PRNG (SHA-256 counter DRBG seeded with MCU UID + timers)
+ * Hobby PRNG (SHA-256 counter DRBG seeded with MCU UID + ADC noise + timers)
  *---------------------------------------------------------------------------*/
 static uint8_t  rng_state[CRYPTO_SHA256_SIZE];
 static uint32_t rng_counter = 0U;
 
+/* Collect 32 bits of LSB noise from ADC1 internal temperature sensor (CH18). */
+static uint32_t sample_adc_noise(void)
+{
+    uint32_t noise = 0U;
+
+    __HAL_RCC_ADC1_CLK_ENABLE();
+
+    /* Wake internal temperature sensor & set shortest sample time for noise */
+    ADC->CCR |= ADC_CCR_TSVREFE;
+    ADC1->CR1 = 0U;
+    ADC1->CR2 = ADC_CR2_ADON;
+    ADC1->SMPR1 = (0U << ((18U - 10U) * 3U));
+    ADC1->SQR1 = 0U;          /* 1 conversion */
+    ADC1->SQR3 = 18U;         /* Channel 18: internal temp sensor */
+
+    for (uint32_t bit = 0U; bit < 32U; ++bit) {
+        ADC1->CR2 |= ADC_CR2_SWSTART;
+        uint32_t guard = 50000U;
+        while (((ADC1->SR & ADC_SR_EOC) == 0U) && (--guard > 0U)) {
+            /* wait for end of conversion */
+        }
+        uint32_t sample = ADC1->DR;
+        noise = (noise << 1) ^ (sample & 1U) ^ ((SysTick->VAL & 1U));
+    }
+
+    /* Power down ADC1 and internal sensor */
+    ADC1->CR2 &= ~ADC_CR2_ADON;
+    ADC->CCR &= ~ADC_CCR_TSVREFE;
+    __HAL_RCC_ADC1_CLK_DISABLE();
+
+    return noise;
+}
+
 void crypto_rng_init(void)
 {
-    uint32_t seed[6];
+    uint32_t seed[8];
     seed[0] = *(volatile uint32_t *)(UID_BASE + 0U);
     seed[1] = *(volatile uint32_t *)(UID_BASE + 4U);
     seed[2] = *(volatile uint32_t *)(UID_BASE + 8U);
     seed[3] = HAL_GetTick();
     seed[4] = SysTick->VAL;
-    seed[5] = 0x4B45594CU; /* "KEYL" */
+    seed[5] = sample_adc_noise();
+    seed[6] = sample_adc_noise();
+    seed[7] = 0x4B45594CU; /* "KEYL" */
 
     crypto_sha256((uint8_t const *)seed, sizeof(seed), rng_state);
+    crypto_memzero(seed, sizeof(seed));
     rng_counter = 1U;
     uECC_set_rng(crypto_random_bytes);
 }
@@ -397,6 +461,7 @@ void crypto_rng_mix(uint8_t const *entropy, size_t len)
         crypto_sha256_update(&ctx, entropy, len);
     }
     crypto_sha256_final(&ctx, rng_state);
+    crypto_memzero(&ctx, sizeof(ctx));
 }
 
 int crypto_random_bytes(uint8_t *dest, unsigned size)
@@ -419,6 +484,7 @@ int crypto_random_bytes(uint8_t *dest, unsigned size)
     }
     /* Ratchet state forward for basic backtracking resistance */
     crypto_rng_mix(block, sizeof(block));
+    crypto_memzero(block, sizeof(block));
     return 1;
 }
 
@@ -521,15 +587,9 @@ bool crypto_self_test(void)
     uint8_t pub[CRYPTO_P256_PUB_SIZE];
     uint8_t priv[CRYPTO_P256_PRIV_SIZE];
     uint8_t sig[CRYPTO_P256_SIG_SIZE];
-    if (!crypto_p256_keygen(pub, priv)) {
-        return false;
-    }
-    if (!crypto_p256_sign(priv, digest, sig)) {
-        return false;
-    }
-    if (!crypto_p256_verify(pub, digest, sig)) {
-        return false;
-    }
-
-    return true;
+    bool ok = crypto_p256_keygen(pub, priv) &&
+              crypto_p256_sign(priv, digest, sig) &&
+              crypto_p256_verify(pub, digest, sig);
+    crypto_memzero(priv, sizeof(priv));
+    return ok;
 }

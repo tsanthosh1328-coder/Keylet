@@ -42,6 +42,7 @@ static void wrap_key_handle(uint8_t const app_param[U2F_APP_PARAM_SIZE],
     memcpy(&mac_in[0], app_param, U2F_APP_PARAM_SIZE);
     memcpy(&mac_in[U2F_APP_PARAM_SIZE], &kh[0], CRYPTO_P256_PRIV_SIZE);
     crypto_hmac_sha256(mac_key, 16U, mac_in, sizeof(mac_in), &kh[32]);
+    crypto_memzero(mac_in, sizeof(mac_in));
 }
 
 static bool unwrap_key_handle(uint8_t const app_param[U2F_APP_PARAM_SIZE],
@@ -57,8 +58,11 @@ static bool unwrap_key_handle(uint8_t const app_param[U2F_APP_PARAM_SIZE],
     memcpy(&mac_in[0], app_param, U2F_APP_PARAM_SIZE);
     memcpy(&mac_in[U2F_APP_PARAM_SIZE], &kh[0], CRYPTO_P256_PRIV_SIZE);
     crypto_hmac_sha256(mac_key, 16U, mac_in, sizeof(mac_in), expected_mac);
+    crypto_memzero(mac_in, sizeof(mac_in));
 
-    if (!ct_equal(expected_mac, &kh[32], CRYPTO_SHA256_SIZE)) {
+    bool ok = ct_equal(expected_mac, &kh[32], CRYPTO_SHA256_SIZE);
+    crypto_memzero(expected_mac, sizeof(expected_mac));
+    if (!ok) {
         return false;
     }
 
@@ -122,7 +126,7 @@ static uint16_t handle_register(uint8_t const *data, uint16_t data_len,
 
     uint8_t key_handle[U2F_KEY_HANDLE_SIZE];
     wrap_key_handle(app_param, priv, key_handle);
-    memset(priv, 0, sizeof(priv));
+    crypto_memzero(priv, sizeof(priv));
 
     /* Hash: 0x00 || app_param(32) || challenge(32) || key_handle(64) || 0x04 || pub(64) */
     uint8_t zero = 0x00U;
@@ -193,19 +197,19 @@ static uint16_t handle_authenticate(uint8_t p1,
 
     /* Check-only mode: key handle belongs to us, signal presence required */
     if (p1 == U2F_AUTH_CHECK_ONLY) {
-        memset(priv, 0, sizeof(priv));
+        crypto_memzero(priv, sizeof(priv));
         return write_sw(resp, U2F_SW_CONDITIONS_NOT_SAT);
     }
 
     uint8_t user_presence = 0x00U;
     if (p1 == U2F_AUTH_ENFORCE_UP) {
         if (!ctaphid_wait_for_up(U2F_UP_TIMEOUT_MS)) {
-            memset(priv, 0, sizeof(priv));
+            crypto_memzero(priv, sizeof(priv));
             return write_sw(resp, U2F_SW_CONDITIONS_NOT_SAT);
         }
         user_presence = 0x01U;
     } else if (p1 != U2F_AUTH_DONT_ENFORCE_UP) {
-        memset(priv, 0, sizeof(priv));
+        crypto_memzero(priv, sizeof(priv));
         return write_sw(resp, U2F_SW_WRONG_DATA);
     }
 
@@ -213,7 +217,7 @@ static uint16_t handle_authenticate(uint8_t p1,
 
     uint32_t counter = 0U;
     if (!storage_increment_counter(&counter)) {
-        memset(priv, 0, sizeof(priv));
+        crypto_memzero(priv, sizeof(priv));
         return write_sw(resp, U2F_SW_WRONG_DATA);
     }
 
@@ -236,7 +240,7 @@ static uint16_t handle_authenticate(uint8_t p1,
 
     uint8_t raw_sig[CRYPTO_P256_SIG_SIZE];
     bool signed_ok = crypto_p256_sign(priv, hash, raw_sig);
-    memset(priv, 0, sizeof(priv));
+    crypto_memzero(priv, sizeof(priv));
     if (!signed_ok) {
         return write_sw(resp, U2F_SW_WRONG_DATA);
     }

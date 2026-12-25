@@ -2,6 +2,7 @@
 #include "board.h"
 #include "tusb.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -17,14 +18,17 @@ static void dbg_log(char const *msg)
     tud_cdc_write_flush();
 }
 
-static void dbg_logf(char const *fmt, uint32_t a, uint32_t b, uint32_t c)
+__attribute__((format(printf, 1, 2)))
+static void dbg_logf(char const *fmt, ...)
 {
     if (!tud_cdc_connected()) {
         return;
     }
     char buf[96];
-    int n = snprintf(buf, sizeof(buf), fmt, (unsigned long)a,
-                     (unsigned long)b, (unsigned long)c);
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
     if (n > 0) {
         size_t len = ((size_t)n < sizeof(buf)) ? (size_t)n : (sizeof(buf) - 1U);
         tud_cdc_write(buf, len);
@@ -151,11 +155,11 @@ static void tx_try_send_packet(void)
     }
 }
 
-static void tx_start(uint32_t cid, uint8_t cmd,
+static bool tx_start(uint32_t cid, uint8_t cmd,
                      uint8_t const *payload, uint16_t len)
 {
     if (len > CTAPHID_MAX_PAYLOAD_SIZE) {
-        len = CTAPHID_MAX_PAYLOAD_SIZE;
+        return false;
     }
     tx.active    = true;
     tx.in_flight = false;
@@ -169,12 +173,14 @@ static void tx_start(uint32_t cid, uint8_t cmd,
         memcpy(tx.buf, payload, len);
     }
     tx_try_send_packet();
+    return true;
 }
 
 static void send_error(uint32_t cid, uint8_t err)
 {
-    dbg_logf("CTAPHID ERR cid=0x%08lx code=0x%02lx (%lu)\r\n", cid, err, 0U);
-    tx_start(cid, CTAPHID_ERROR, &err, 1U);
+    dbg_logf("CTAPHID ERR cid=0x%08lx code=0x%02x\r\n",
+             (unsigned long)cid, (unsigned)err);
+    (void)tx_start(cid, CTAPHID_ERROR, &err, 1U);
 }
 
 /*---------------------------------------------------------------------------
@@ -186,7 +192,8 @@ static void dispatch_message(void)
     uint8_t  cmd = rx.cmd;
     uint16_t len = rx.expected_len;
 
-    dbg_logf("CTAPHID RX  cid=0x%08lx cmd=0x%02lx len=%lu\r\n", cid, cmd, len);
+    dbg_logf("CTAPHID RX  cid=0x%08lx cmd=0x%02x len=%u\r\n",
+             (unsigned long)cid, (unsigned)cmd, (unsigned)len);
 
     switch (cmd) {
     case CTAPHID_INIT: {
@@ -203,8 +210,8 @@ static void dispatch_message(void)
         resp[14] = 0U;                           /* Device version minor */
         resp[15] = 0U;                           /* Device version build */
         resp[16] = CTAPHID_CAP_WINK;             /* Capabilities: WINK, supports MSG */
-        dbg_logf("CTAPHID INIT -> cid=0x%08lx cap=0x%02lx len=%lu\r\n",
-                 new_cid, resp[16], sizeof(resp));
+        dbg_logf("CTAPHID INIT -> cid=0x%08lx cap=0x%02x len=%u\r\n",
+                 (unsigned long)new_cid, (unsigned)resp[16], (unsigned)sizeof(resp));
         tx_start(cid, CTAPHID_INIT, resp, sizeof(resp));
         break;
     }
@@ -244,15 +251,17 @@ static void dispatch_message(void)
         uint16_t resp_len = ctaphid_handle_msg(rx.buf, len,
                                                msg_resp, sizeof(msg_resp));
         active_cid = 0U;
-        if (resp_len == 0U) {
+        if (resp_len == 0U || resp_len > CTAPHID_MAX_PAYLOAD_SIZE) {
             send_error(cid, CTAPHID_ERR_OTHER);
         } else {
             uint32_t sw = (resp_len >= 2U)
                               ? (((uint32_t)msg_resp[resp_len - 2U] << 8) | msg_resp[resp_len - 1U])
                               : 0U;
-            dbg_logf("CTAPHID TX  cid=0x%08lx len=%lu sw=0x%04lx\r\n",
-                     cid, resp_len, sw);
-            tx_start(cid, CTAPHID_MSG, msg_resp, resp_len);
+            dbg_logf("CTAPHID TX  cid=0x%08lx len=%u sw=0x%04lx\r\n",
+                     (unsigned long)cid, (unsigned)resp_len, (unsigned long)sw);
+            if (!tx_start(cid, CTAPHID_MSG, msg_resp, resp_len)) {
+                send_error(cid, CTAPHID_ERR_OTHER);
+            }
         }
         break;
     }
@@ -303,6 +312,12 @@ void ctaphid_rx_packet(uint8_t const *packet, uint16_t len)
     uint32_t cid = read_cid(packet);
     if (cid == 0U) {
         send_error(cid, CTAPHID_ERR_INVALID_CID);
+        return;
+    }
+
+    /* Reject concurrent packets while dispatching or awaiting dispatch */
+    if (active_cid != 0U || rx.state == RX_READY) {
+        send_error(cid, CTAPHID_ERR_CHANNEL_BUSY);
         return;
     }
 
@@ -416,6 +431,8 @@ bool ctaphid_wait_for_up(uint32_t timeout_ms)
 
     while ((HAL_GetTick() - start) < timeout_ms) {
         tud_task();
+        /* Feed independent watchdog while waiting on user tap */
+        IWDG->KR = 0xAAAAU;
         uint32_t now = HAL_GetTick();
 
         /* Blink PC13 briskly to prompt user tap */

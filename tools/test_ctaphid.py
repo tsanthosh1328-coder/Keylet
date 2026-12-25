@@ -131,13 +131,19 @@ def main() -> int:
         assert rcid == cid and cmd == CMD_MSG and resp == b"U2F_V2\x90\x00", resp.hex()
         print("[PASS] U2F   VERSION -> 'U2F_V2' (9000)")
 
-        # 6. U2F_REGISTER stub (INS=0x01) -> SW_INS_NOT_SUPPORTED (0x6D00)
-        send_msg(fd, cid, CMD_MSG, b"\x00\x01\x00\x00")
+        # 6. Unknown U2F INS (0x42) -> SW_INS_NOT_SUPPORTED (0x6D00)
+        send_msg(fd, cid, CMD_MSG, b"\x00\x42\x00\x00")
         rcid, cmd, resp = recv_msg(fd)
         assert rcid == cid and cmd == CMD_MSG and resp == b"\x6d\x00", resp.hex()
-        print("[PASS] U2F   REGISTER stub -> 6d00 (SW_INS_NOT_SUPPORTED)")
+        print("[PASS] U2F   unknown INS -> 6d00 (SW_INS_NOT_SUPPORTED)")
 
-        # 7. Unknown command -> CTAPHID_ERROR(0x01)
+        # 7. Truncated U2F_REGISTER (0 B data) -> SW_WRONG_LENGTH (0x6700)
+        send_msg(fd, cid, CMD_MSG, b"\x00\x01\x00\x00")
+        rcid, cmd, resp = recv_msg(fd)
+        assert rcid == cid and cmd == CMD_MSG and resp == b"\x67\x00", resp.hex()
+        print("[PASS] U2F   short REGISTER -> 6700 (SW_WRONG_LENGTH)")
+
+        # 8. Unknown command -> CTAPHID_ERROR(0x01)
         send_msg(fd, cid, 0x2A, b"")
         rcid, cmd, resp = recv_msg(fd)
         assert rcid == cid and cmd == CMD_ERROR and resp == b"\x01", resp.hex()

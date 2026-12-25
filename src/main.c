@@ -9,6 +9,7 @@
 static void SystemClock_Config(void);
 static void GPIO_Init(void);
 static void USB_Init(void);
+static void Watchdog_Init(void);
 static void Error_Handler(void);
 
 static bool crypto_ok    = false;
@@ -56,9 +57,12 @@ int main(void)
 
     init_step = 4U;
 
+    Watchdog_Init();
+
     uint32_t last_blink = HAL_GetTick();
 
     while (1) {
+        IWDG->KR = 0xAAAAU;
         tud_task();
         ctaphid_task();
 
@@ -202,6 +206,16 @@ static void USB_Init(void)
     /* Black Pill V2.0 does not wire VBUS sensing to PA9 */
     USB_OTG_FS->GCCFG |= USB_OTG_GCCFG_NOVBUSSENS;
     USB_OTG_FS->GCCFG &= ~(USB_OTG_GCCFG_VBUSBSEN | USB_OTG_GCCFG_VBUSASEN);
+}
+
+static void Watchdog_Init(void)
+{
+    /* IWDG clocked by ~32 kHz LSI: /64 prescaler (500 Hz), reload 4095 -> ~8.2 s */
+    IWDG->KR  = 0x5555U; /* Enable register write access */
+    IWDG->PR  = 0x04U;   /* Prescaler /64 */
+    IWDG->RLR = 4095U;
+    IWDG->KR  = 0xAAAAU; /* Reload */
+    IWDG->KR  = 0xCCCCU; /* Start watchdog */
 }
 
 void OTG_FS_IRQHandler(void)

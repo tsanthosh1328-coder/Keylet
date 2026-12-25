@@ -74,6 +74,7 @@ def main() -> int:
         challenge = os.urandom(32)
         app_param = hashlib.sha256(b"https://keylet.local").digest()
         print("Testing U2F_REGISTER...")
+        print("  -> TAP PA0 (KEY) button on Black Pill (15s timeout)...")
         body, sw = send_apdu(fd, cid, INS_REGISTER, 0x00, challenge + app_param)
         assert sw == SW_NO_ERROR, f"REGISTER failed with SW=0x{sw:04x}"
 
@@ -120,6 +121,7 @@ def main() -> int:
         auth_challenge = os.urandom(32)
         auth_data = auth_challenge + app_param + bytes([len(kh)]) + kh
         print("Testing U2F_AUTHENTICATE...")
+        print("  -> TAP PA0 (KEY) button on Black Pill (15s timeout)...")
         body, sw = send_apdu(fd, cid, INS_AUTHENTICATE, AUTH_ENFORCE_UP, auth_data)
         assert sw == SW_NO_ERROR, f"AUTH failed with SW=0x{sw:04x}"
 

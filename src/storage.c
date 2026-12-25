@@ -4,85 +4,133 @@
 
 #include <string.h>
 
-/* STM32F411CEU6 Sector 7: 0x08060000 - 0x0807FFFF (128 KB) */
-#define STORAGE_FLASH_SECTOR    FLASH_SECTOR_7
-#define STORAGE_BASE_ADDR       0x08060000U
-#define STORAGE_SIZE_BYTES      (128U * 1024U)
-#define STORAGE_MAGIC           0x4B45594CU /* "KEYL" */
+/*
+ * Power-loss-safe A/B dual-sector Flash storage on STM32F411CEU6:
+ *   Sector 6: 0x08040000 - 0x0805FFFF (128 KB)
+ *   Sector 7: 0x08060000 - 0x0807FFFF (128 KB)
+ *
+ * V2 header (64 bytes, word-aligned):
+ *   +0x00: magic       = 0x4B455932 ("KEY2")
+ *   +0x04: generation  = monotonic rollover epoch (0, 1, 2, ...)
+ *   +0x08: master_key  = 32 bytes (AES-128 key + HMAC-SHA256 key)
+ *   +0x28: commit_flag = 0x5A5A5A5A (programmed LAST after header + initial counter)
+ *
+ * Legacy V1 migration (Sector 7 only):
+ *   +0x00: magic = 0x4B45594C ("KEYL"), +0x04: master_key[32], +0x40: counter log
+ */
+#define STORAGE_SECTOR_SIZE     (128U * 1024U)
+#define STORAGE_HEADER_SIZE     64U
+#define STORAGE_LOG_SLOTS       ((STORAGE_SECTOR_SIZE - STORAGE_HEADER_SIZE) / 4U)
 
-/* Header layout (64 bytes, word-aligned) */
-#define HEADER_MAGIC_ADDR       (STORAGE_BASE_ADDR + 0U)
-#define HEADER_KEY_ADDR         (STORAGE_BASE_ADDR + 4U)
-#define HEADER_SIZE_BYTES       64U
+#define STORAGE_MAGIC_V2        0x4B455932U /* "KEY2" */
+#define STORAGE_MAGIC_V1        0x4B45594CU /* "KEYL" */
+#define STORAGE_COMMIT_FLAG     0x5A5A5A5AU
 
-/* Append-only 32-bit monotonic counter log after header */
-#define LOG_START_ADDR          (STORAGE_BASE_ADDR + HEADER_SIZE_BYTES)
-#define LOG_SLOT_COUNT          ((STORAGE_SIZE_BYTES - HEADER_SIZE_BYTES) / 4U)
+#define OFF_MAGIC               0x00U
+#define OFF_GENERATION          0x04U
+#define OFF_MASTER_KEY          0x08U
+#define OFF_COMMIT_FLAG         0x28U
+
+typedef struct {
+    uint32_t sector;
+    uint32_t base_addr;
+} storage_bank_t;
+
+static const storage_bank_t banks[2] = {
+    { FLASH_SECTOR_6, 0x08040000U },
+    { FLASH_SECTOR_7, 0x08060000U }
+};
 
 static uint8_t  master_key[STORAGE_MASTER_KEY_SIZE];
 static uint32_t current_counter = 0U;
+static uint32_t current_gen     = 0U;
+static uint32_t active_bank     = 0U;
 static uint32_t next_slot_index = 0U;
 
-static bool erase_sector(void)
+static uint32_t read_word(uint32_t addr)
+{
+    return *(volatile uint32_t *)addr;
+}
+
+static bool bank_is_valid_v2(uint32_t idx, uint32_t *gen_out)
+{
+    uint32_t base = banks[idx].base_addr;
+    if (read_word(base + OFF_MAGIC) != STORAGE_MAGIC_V2) {
+        return false;
+    }
+    if (read_word(base + OFF_COMMIT_FLAG) != STORAGE_COMMIT_FLAG) {
+        return false;
+    }
+    if (gen_out != NULL) {
+        *gen_out = read_word(base + OFF_GENERATION);
+    }
+    return true;
+}
+
+static bool erase_bank(uint32_t idx)
 {
     FLASH_EraseInitTypeDef erase = {0};
     uint32_t sector_error = 0U;
 
     erase.TypeErase    = FLASH_TYPEERASE_SECTORS;
     erase.VoltageRange = FLASH_VOLTAGE_RANGE_3; /* 2.7 V - 3.6 V (32-bit word writes) */
-    erase.Sector       = STORAGE_FLASH_SECTOR;
+    erase.Sector       = banks[idx].sector;
     erase.NbSectors    = 1U;
 
     return HAL_FLASHEx_Erase(&erase, &sector_error) == HAL_OK;
 }
 
-static bool write_header(uint8_t const key[STORAGE_MASTER_KEY_SIZE])
+static bool write_slot(uint32_t idx, uint32_t slot_index, uint32_t value)
 {
-    if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, HEADER_MAGIC_ADDR, STORAGE_MAGIC) != HAL_OK) {
+    uint32_t addr = banks[idx].base_addr + STORAGE_HEADER_SIZE + (slot_index * 4U);
+    return HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, addr, value) == HAL_OK;
+}
+
+static bool write_bank_v2(uint32_t idx, uint32_t gen,
+                          uint8_t const key[STORAGE_MASTER_KEY_SIZE],
+                          uint32_t initial_counter, bool has_counter)
+{
+    uint32_t base = banks[idx].base_addr;
+
+    if (!erase_bank(idx)) {
+        return false;
+    }
+    if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, base + OFF_MAGIC, STORAGE_MAGIC_V2) != HAL_OK) {
+        return false;
+    }
+    if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, base + OFF_GENERATION, gen) != HAL_OK) {
         return false;
     }
     for (uint32_t i = 0U; i < STORAGE_MASTER_KEY_SIZE; i += 4U) {
         uint32_t word;
         memcpy(&word, &key[i], 4U);
-        if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, HEADER_KEY_ADDR + i, word) != HAL_OK) {
+        if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, base + OFF_MASTER_KEY + i, word) != HAL_OK) {
             return false;
         }
     }
-    return true;
-}
-
-static bool write_slot(uint32_t slot_index, uint32_t value)
-{
-    uint32_t addr = LOG_START_ADDR + (slot_index * 4U);
-    return HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, addr, value) == HAL_OK;
-}
-
-bool storage_init(void)
-{
-    uint32_t magic = *(volatile uint32_t *)HEADER_MAGIC_ADDR;
-    if (magic != STORAGE_MAGIC) {
-        /* First boot: generate device master key and initialize sector */
-        crypto_random_bytes(master_key, STORAGE_MASTER_KEY_SIZE);
-        current_counter = 0U;
-        next_slot_index = 0U;
-
-        HAL_FLASH_Unlock();
-        bool ok = erase_sector() && write_header(master_key);
-        HAL_FLASH_Lock();
-        return ok;
+    if (has_counter && !write_slot(idx, 0U, initial_counter)) {
+        return false;
     }
+    /* Commit flag written last so torn writes are never mistaken for valid banks */
+    return HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, base + OFF_COMMIT_FLAG,
+                             STORAGE_COMMIT_FLAG) == HAL_OK;
+}
 
-    /* Load existing master key */
+static void load_key_from_addr(uint32_t key_addr)
+{
     for (uint32_t i = 0U; i < STORAGE_MASTER_KEY_SIZE; i += 4U) {
-        uint32_t word = *(volatile uint32_t *)(HEADER_KEY_ADDR + i);
+        uint32_t word = read_word(key_addr + i);
         memcpy(&master_key[i], &word, 4U);
     }
+}
 
-    /* Scan append-only counter log for the last written slot */
+static void scan_counter_log(uint32_t idx)
+{
+    uint32_t log_base = banks[idx].base_addr + STORAGE_HEADER_SIZE;
     current_counter = 0U;
     next_slot_index = 0U;
-    for (uint32_t i = 0U; i < LOG_SLOT_COUNT; ++i) {
-        uint32_t val = *(volatile uint32_t *)(LOG_START_ADDR + (i * 4U));
+    for (uint32_t i = 0U; i < STORAGE_LOG_SLOTS; ++i) {
+        uint32_t val = read_word(log_base + (i * 4U));
         if (val == 0xFFFFFFFFU) {
             next_slot_index = i;
             break;
@@ -90,7 +138,57 @@ bool storage_init(void)
         current_counter = val;
         next_slot_index = i + 1U;
     }
-    return true;
+}
+
+bool storage_init(void)
+{
+    uint32_t gen0 = 0U, gen1 = 0U;
+    bool ok0 = bank_is_valid_v2(0U, &gen0);
+    bool ok1 = bank_is_valid_v2(1U, &gen1);
+
+    if (ok0 || ok1) {
+        /* Choose the valid bank with the highest generation (wrap-safe signed diff) */
+        if (ok0 && ok1) {
+            active_bank = ((int32_t)(gen1 - gen0) > 0) ? 1U : 0U;
+            current_gen = (active_bank == 1U) ? gen1 : gen0;
+        } else {
+            active_bank = ok0 ? 0U : 1U;
+            current_gen = ok0 ? gen0 : gen1;
+        }
+        load_key_from_addr(banks[active_bank].base_addr + OFF_MASTER_KEY);
+        scan_counter_log(active_bank);
+        return true;
+    }
+
+    /* Check for legacy V1 Sector 7 storage and migrate seamlessly into Sector 6 */
+    if (read_word(banks[1].base_addr) == STORAGE_MAGIC_V1) {
+        load_key_from_addr(banks[1].base_addr + 4U);
+        scan_counter_log(1U);
+        current_gen = 1U;
+        active_bank = 0U;
+
+        HAL_FLASH_Unlock();
+        bool ok = write_bank_v2(0U, current_gen, master_key,
+                                current_counter, (current_counter > 0U));
+        if (ok) {
+            (void)erase_bank(1U);
+        }
+        HAL_FLASH_Lock();
+        next_slot_index = (current_counter > 0U) ? 1U : 0U;
+        return ok;
+    }
+
+    /* Fresh device: generate master key and initialize bank 0 */
+    crypto_random_bytes(master_key, STORAGE_MASTER_KEY_SIZE);
+    current_counter = 0U;
+    current_gen     = 1U;
+    active_bank     = 0U;
+    next_slot_index = 0U;
+
+    HAL_FLASH_Unlock();
+    bool ok = write_bank_v2(0U, current_gen, master_key, 0U, false);
+    HAL_FLASH_Lock();
+    return ok;
 }
 
 uint8_t const *storage_get_master_key(void)
@@ -111,16 +209,22 @@ bool storage_increment_counter(uint32_t *new_value)
     }
 
     HAL_FLASH_Unlock();
-    bool ok = true;
+    bool ok;
 
-    if (next_slot_index >= LOG_SLOT_COUNT) {
-        /* Sector full: compact header + latest counter into a freshly erased sector */
-        ok = erase_sector() && write_header(master_key) && write_slot(0U, next_val);
+    if (next_slot_index >= STORAGE_LOG_SLOTS) {
+        /* Active bank full: write new bank completely BEFORE erasing old bank */
+        uint32_t next_bank = active_bank ^ 1U;
+        uint32_t next_gen  = current_gen + 1U;
+        ok = write_bank_v2(next_bank, next_gen, master_key, next_val, true);
         if (ok) {
+            uint32_t old_bank = active_bank;
+            active_bank     = next_bank;
+            current_gen     = next_gen;
             next_slot_index = 1U;
+            (void)erase_bank(old_bank);
         }
     } else {
-        ok = write_slot(next_slot_index, next_val);
+        ok = write_slot(active_bank, next_slot_index, next_val);
         if (ok) {
             next_slot_index++;
         }
