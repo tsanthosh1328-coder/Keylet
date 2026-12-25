@@ -38,31 +38,20 @@ Build and flash via ST-Link:
 pio run --target upload
 ```
 
-Install the Linux udev rule so browsers and test scripts can access `/dev/hidraw*` (and `ModemManager` ignores the debug CDC port):
+Install the Linux udev rule so browsers can access `/dev/hidraw*` (and `ModemManager` ignores the debug CDC port):
 
 ```bash
 sudo cp tools/99-keylet.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-Unplug and replug the Black Pill USB-C cable, then run the verification scripts:
-
-```bash
-python3 tools/test_ctaphid.py
-python3 tools/test_u2f.py   # requires `cryptography`; tap PA0 when prompted
-```
-
-To inspect debug logs, run `pio device monitor` and press Enter.
+Unplug and replug the Black Pill USB-C cable. To inspect debug logs, run `pio device monitor` and press Enter.
 
 ## Trying it in a browser
 
-Keylet works as a plug-and-play USB security key on **Linux, Windows, and macOS** (no drivers needed; only Linux needs the udev rule above). The `tools/test_*.py` scripts use Linux `/dev/hidraw*` directly.
+Keylet works as a plug-and-play USB security key on **Linux, Windows, and macOS** (no drivers needed; only Linux needs the udev rule above).
 
 On real websites, Keylet works anywhere **hardware 2FA security keys** (password + tap) are accepted. Passwordless **passkeys** require CTAP2/FIDO2 (`CTAPHID_CBOR`), which is not implemented yet.
-
-## Documentation
-
-See [SPEC.md](SPEC.md) for the pinout, clock tree, `CTAPHID`/U2F protocol overview, Flash layout, and security notes.
 
 ## Built with
 
