@@ -247,6 +247,11 @@ static void dispatch_message(void)
         if (resp_len == 0U) {
             send_error(cid, CTAPHID_ERR_OTHER);
         } else {
+            uint32_t sw = (resp_len >= 2U)
+                              ? (((uint32_t)msg_resp[resp_len - 2U] << 8) | msg_resp[resp_len - 1U])
+                              : 0U;
+            dbg_logf("CTAPHID TX  cid=0x%08lx len=%lu sw=0x%04lx\r\n",
+                     cid, resp_len, sw);
             tx_start(cid, CTAPHID_MSG, msg_resp, resp_len);
         }
         break;
@@ -419,18 +424,13 @@ bool ctaphid_wait_for_up(uint32_t timeout_ms)
             LED_TOGGLE();
         }
 
-        /* Send CTAPHID_KEEPALIVE(UPNEEDED) every 100 ms */
-        if (active_cid != 0U && tud_hid_ready() && (now - last_ka) >= 100U) {
-            last_ka = now;
-            uint8_t pkt[CTAPHID_PACKET_SIZE];
-            memset(pkt, 0, sizeof(pkt));
-            write_cid(pkt, active_cid);
-            pkt[4] = (uint8_t)(CTAPHID_KEEPALIVE | CTAPHID_TYPE_INIT);
-            pkt[5] = 0x00U;
-            pkt[6] = 0x01U;
-            pkt[7] = CTAPHID_STATUS_UPNEEDED;
-            (void)tud_hid_report(0, pkt, sizeof(pkt));
-        }
+        /*
+         * NOTE: CTAPHID_KEEPALIVE (0x3B) is CTAP2-only (CTAPHID_CBOR).
+         * Sending it during CTAP1 U2F (CTAPHID_MSG) causes Chromium/Brave
+         * to drop the subsequent MSG response, so wait silently here while
+         * blinking PC13 to prompt the PA0 tap.
+         */
+        (void)last_ka;
 
         if (BTN_PRESSED()) {
             /* Brief debounce */

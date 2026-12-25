@@ -19,7 +19,7 @@ The full U2F (CTAP1) flow is implemented and verified end-to-end on hardware:
 - `U2F_REGISTER` (`INS=0x01`) with `PA0` tap confirmation, stateless 64-byte key handles (`AES-128-CBC` + `HMAC-SHA256`), and a self-signed P-256 X.509 DER attestation certificate (`282` bytes).
 - `U2F_AUTHENTICATE` (`INS=0x02`) supporting `check-only` (`0x07`), `enforce-UP` (`0x03`), and `dont-enforce-UP` (`0x08`) with origin verification and persistent monotonic counter increments in STM32F411 Sector 7 (`0x08060000`).
 - `SHA-256`, `HMAC-SHA256`, `AES-128` (block + CBC), and `micro-ecc` P-256 (`uECC_PLATFORM=0` portable C), passing startup self-tests (`crypto=OK`, `storage=OK`).
-- Verified end-to-end with `tools/test_u2f.py` (attestation and assertion ECDSA signatures verified on host). See [SPEC.md](SPEC.md) for the full architecture and milestone list.
+- Verified end-to-end with `tools/test_u2f.py` (attestation and assertion ECDSA signatures verified on host) and in Brave on `https://webauthn.io` (registration and authentication). See [SPEC.md](SPEC.md) for the full architecture and milestone list.
 
 ## Hardware requirements
 
@@ -115,6 +115,21 @@ Run the end-to-end U2F test (requires `cryptography`; prompts twice to tap `PA0`
 ```bash
 python3 tools/test_u2f.py
 ```
+
+### Browser test (`https://webauthn.io`)
+
+On Linux, install a udev rule so Chromium-based browsers can access `/dev/hidraw*` and `ModemManager` ignores the debug CDC port:
+
+```bash
+echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="cafe", ATTRS{idProduct}=="4004", TAG+="uaccess"
+ATTRS{idVendor}=="cafe", ATTRS{idProduct}=="4004", ENV{ID_MM_DEVICE_IGNORE}="1"' | sudo tee /etc/udev/rules.d/99-keylet.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+Then unplug and replug the Black Pill USB-C cable. On `https://webauthn.io`, select:
+
+- **Registration:** User Verification `Discouraged`, Attachment `Cross-Platform`, Discoverable Credential `Discouraged`, Attestation `None`, Public Key Algorithms `ES256` only, Hint `Security Key`.
+- **Authentication:** User Verification `Discouraged`, Hint `Security Key`.
 
 > [!TIP]
 > On Linux, `ModemManager` can probe newly attached `/dev/ttyACM*` devices for several seconds before releasing the port, which delays the first lines in `pio device monitor`.
