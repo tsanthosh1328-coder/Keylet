@@ -350,6 +350,9 @@ static uint16_t handle_make_credential(uint8_t const *payload, uint16_t payload_
     if (!supports_es256) {
         return write_status(resp, CTAP2_ERR_UNSUPPORTED_ALGORITHM);
     }
+    if (opt_rk && (user_id_len > RK_MAX_USER_ID_LEN || user_name_len > RK_MAX_USER_NAME_LEN)) {
+        return write_status(resp, CTAP2_ERR_INVALID_LENGTH);
+    }
 
     /* Validate PIN/UV auth param (Protocol 1) */
     bool uv_verified = false;
@@ -671,6 +674,12 @@ static uint16_t handle_get_assertion(uint8_t const *payload, uint16_t payload_le
     if (!found) {
         crypto_memzero(priv, sizeof(priv));
         return write_status(resp, CTAP2_ERR_NO_CREDENTIALS);
+    }
+
+    /* Require PIN/UV before disclosing or asserting a PIN-protected passkey */
+    if (from_rk && pin_is_set() && !uv_verified) {
+        crypto_memzero(priv, sizeof(priv));
+        return write_status(resp, CTAP2_ERR_PUAT_REQUIRED);
     }
 
     if (opt_up) {

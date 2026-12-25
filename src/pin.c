@@ -273,7 +273,7 @@ uint8_t pin_get_retries(void)
 bool pin_verify_auth_param(uint8_t const *msg, size_t msg_len,
                            uint8_t const *param, size_t param_len)
 {
-    if (!state_pin_set || param == NULL || param_len != PIN_AUTH_SIZE) {
+    if (!state_pin_set || state_retries == 0U || param == NULL || param_len != PIN_AUTH_SIZE) {
         return false;
     }
     uint8_t mac[CRYPTO_SHA256_SIZE];
@@ -478,6 +478,9 @@ uint16_t pin_handle_cbor(uint8_t const *payload, uint16_t payload_len,
             uint8_t next_retries = (state_retries > 0U) ? (uint8_t)(state_retries - 1U) : 0U;
             (void)persist_state(true, next_retries, state_pin_hash);
             (void)rotate_ka_keypair();
+            if (next_retries == 0U) {
+                rotate_pin_token();
+            }
             return write_status(resp, (next_retries == 0U)
                                           ? CTAP2_ERR_PIN_BLOCKED
                                           : CTAP2_ERR_PIN_INVALID);
@@ -528,6 +531,9 @@ uint16_t pin_handle_cbor(uint8_t const *payload, uint16_t payload_len,
             uint8_t next_retries = (state_retries > 0U) ? (uint8_t)(state_retries - 1U) : 0U;
             (void)persist_state(true, next_retries, state_pin_hash);
             (void)rotate_ka_keypair();
+            if (next_retries == 0U) {
+                rotate_pin_token();
+            }
             return write_status(resp, (next_retries == 0U)
                                           ? CTAP2_ERR_PIN_BLOCKED
                                           : CTAP2_ERR_PIN_INVALID);

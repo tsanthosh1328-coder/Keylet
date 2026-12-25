@@ -96,25 +96,27 @@ bool rk_store(uint8_t const rp_id_hash[CRYPTO_SHA256_SIZE],
 
     HAL_FLASH_Unlock();
 
-    /* Tombstone any existing active entry with matching (rp_id_hash, user_id) */
-    for (uint32_t i = 0U; i < free_idx; ++i) {
-        rk_slot_t const *cur = slot_ptr(i);
-        if (cur->magic != RK_MAGIC || cur->flags != RK_FLAGS_ACTIVE) {
-            continue;
-        }
-        if (memcmp(cur->rp_id_hash, rp_id_hash, CRYPTO_SHA256_SIZE) == 0 &&
-            cur->user_id_len == slot.user_id_len &&
-            memcmp(cur->user_id, slot.user_id, slot.user_id_len) == 0) {
-            uint32_t flags_addr = RK_BASE_ADDR + (i * RK_SLOT_SIZE) + 4U;
-            (void)HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, flags_addr, RK_FLAGS_TOMBSTONE);
-        }
-    }
-
-    /* Write new slot body (leaving magic at offset 0 for last commit write) */
+    /* Write and commit new slot FIRST (magic last) so power loss never drops both */
     uint32_t new_addr = RK_BASE_ADDR + (free_idx * RK_SLOT_SIZE);
     bool ok = program_words(new_addr + 4U, ((uint8_t const *)&slot) + 4U,
                             sizeof(slot) - 4U) &&
               (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, new_addr, RK_MAGIC) == HAL_OK);
+
+    /* Only tombstone previous matching (rp_id_hash, user_id) entries after commit */
+    if (ok) {
+        for (uint32_t i = 0U; i < free_idx; ++i) {
+            rk_slot_t const *cur = slot_ptr(i);
+            if (cur->magic != RK_MAGIC || cur->flags != RK_FLAGS_ACTIVE) {
+                continue;
+            }
+            if (memcmp(cur->rp_id_hash, rp_id_hash, CRYPTO_SHA256_SIZE) == 0 &&
+                cur->user_id_len == slot.user_id_len &&
+                memcmp(cur->user_id, slot.user_id, slot.user_id_len) == 0) {
+                uint32_t flags_addr = RK_BASE_ADDR + (i * RK_SLOT_SIZE) + 4U;
+                (void)HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, flags_addr, RK_FLAGS_TOMBSTONE);
+            }
+        }
+    }
 
     HAL_FLASH_Lock();
     return ok;
