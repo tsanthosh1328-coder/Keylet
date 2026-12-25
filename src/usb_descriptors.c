@@ -1,4 +1,8 @@
+#include "stm32f4xx_hal.h"
 #include "tusb.h"
+
+#include <stdio.h>
+#include <string.h>
 
 /* Development VID/PID (pid.codes-style hobby testing; replace if shipping) */
 #define USB_VID   0xCAFE
@@ -90,7 +94,7 @@ static char const *const string_desc_arr[] = {
     (const char[]){0x09, 0x04},   /* 0: English (0x0409) */
     "Keylet",                     /* 1: Manufacturer */
     "Keylet U2F Token",           /* 2: Product */
-    "000001",                     /* 3: Serial (replace with STM32 UID later) */
+    "",                           /* 3: Serial (populated from STM32 96-bit UID) */
     "Keylet FIDO HID",            /* 4: HID interface */
     "Keylet Debug CDC"            /* 5: CDC interface */
 };
@@ -105,6 +109,23 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
     if (index == 0) {
         memcpy(&desc_str[1], string_desc_arr[0], 2);
         chr_count = 1;
+    } else if (index == 3) {
+        /* 96-bit STM32 unique device ID as 24 uppercase hex characters */
+        uint32_t uid0 = *(volatile uint32_t *)(UID_BASE + 0U);
+        uint32_t uid1 = *(volatile uint32_t *)(UID_BASE + 4U);
+        uint32_t uid2 = *(volatile uint32_t *)(UID_BASE + 8U);
+        char serial[25];
+        int n = snprintf(serial, sizeof(serial), "%08lX%08lX%08lX",
+                         (unsigned long)uid2,
+                         (unsigned long)uid1,
+                         (unsigned long)uid0);
+        chr_count = (n > 0) ? (size_t)n : 0U;
+        if (chr_count > 32) {
+            chr_count = 32;
+        }
+        for (size_t i = 0; i < chr_count; i++) {
+            desc_str[1 + i] = (uint16_t)serial[i];
+        }
     } else {
         if (index >= (sizeof(string_desc_arr) / sizeof(string_desc_arr[0]))) {
             return NULL;

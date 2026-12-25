@@ -1,0 +1,5 @@
+# Allow non-root access to Keylet FIDO HID (CTAPHID) for browsers and test tools
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="cafe", ATTRS{idProduct}=="4004", TAG+="uaccess"
+
+# Prevent ModemManager from probing Keylet's debug USB CDC port
+ATTRS{idVendor}=="cafe", ATTRS{idProduct}=="4004", ENV{ID_MM_DEVICE_IGNORE}="1"

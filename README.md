@@ -13,7 +13,7 @@ The full U2F (CTAP1) flow is implemented and verified end-to-end on hardware:
 
 - 96 MHz SYSCLK and exact 48 MHz USB clock from the 25 MHz HSE crystal.
 - Onboard `PC13` LED heartbeat (500 ms interval, 100 ms while `PA0` is held).
-- Composite TinyUSB device (`cafe:4004`, `Keylet U2F Token`) with FIDO `0xF1D0` HID (64-byte IN/OUT) and CDC serial output on `/dev/ttyACM0`.
+- Composite TinyUSB device (`cafe:4004`, `Keylet U2F Token`) with a unique USB serial derived from the STM32 96-bit UID, FIDO `0xF1D0` HID (64-byte IN/OUT), and CDC serial output on `/dev/ttyACM0`.
 - `CTAPHID` framing (`INIT`, single- and multi-packet `PING`, `WINK`, `KEEPALIVE`, `ERROR`, and 500 ms RX timeout), verified with `tools/test_ctaphid.py`.
 - `U2F_VERSION` (`INS=0x03`) returning `"U2F_V2"` (`0x9000`).
 - `U2F_REGISTER` (`INS=0x01`) with `PA0` tap confirmation, stateless 64-byte key handles (`AES-128-CBC` + `HMAC-SHA256`), and a self-signed P-256 X.509 DER attestation certificate (`282` bytes).
@@ -50,9 +50,19 @@ Keylet/
 │   └── tusb_config.h       # TinyUSB device configuration (HID + CDC)
 ├── src/
 │   ├── main.c              # Clock tree, GPIO/USB init, TinyUSB loop, callbacks
-│   └── usb_descriptors.c   # Composite FIDO HID (0xF1D0) and CDC descriptors
+│   ├── usb_descriptors.c   # Composite FIDO HID (0xF1D0) and CDC descriptors
+│   ├── ctaphid.c           # CTAPHID packet framing and PA0 presence wait
+│   ├── u2f.c               # U2F_REGISTER, U2F_AUTHENTICATE, U2F_VERSION
+│   ├── crypto.c            # SHA-256, HMAC-SHA256, AES-128, P-256, PRNG
+│   ├── storage.c           # Sector 7 master key and wear-leveled counter
+│   └── uecc_build.c        # Compiles lib/micro-ecc (P-256 only)
+├── tools/
+│   ├── 99-keylet.rules     # Linux udev rule (hidraw access + ignore ModemManager)
+│   ├── test_ctaphid.py     # CTAPHID framing test script
+│   └── test_u2f.py         # End-to-end U2F registration/auth test script
 └── lib/
-    └── tinyusb/            # TinyUSB git submodule (v0.21.0)
+    ├── tinyusb/            # TinyUSB git submodule (v0.21.0)
+    └── micro-ecc/          # micro-ecc git submodule (P-256 ECDSA)
 ```
 
 ## Build and flash
@@ -118,11 +128,10 @@ python3 tools/test_u2f.py
 
 ### Browser test (`https://webauthn.io`)
 
-On Linux, install a udev rule so Chromium-based browsers can access `/dev/hidraw*` and `ModemManager` ignores the debug CDC port:
+On Linux, install [tools/99-keylet.rules](tools/99-keylet.rules) so Chromium-based browsers can access `/dev/hidraw*` and `ModemManager` ignores the debug CDC port:
 
 ```bash
-echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="cafe", ATTRS{idProduct}=="4004", TAG+="uaccess"
-ATTRS{idVendor}=="cafe", ATTRS{idProduct}=="4004", ENV{ID_MM_DEVICE_IGNORE}="1"' | sudo tee /etc/udev/rules.d/99-keylet.rules
+sudo cp tools/99-keylet.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
@@ -130,6 +139,12 @@ Then unplug and replug the Black Pill USB-C cable. On `https://webauthn.io`, sel
 
 - **Registration:** User Verification `Discouraged`, Attachment `Cross-Platform`, Discoverable Credential `Discouraged`, Attestation `None`, Public Key Algorithms `ES256` only, Hint `Security Key`.
 - **Authentication:** User Verification `Discouraged`, Hint `Security Key`.
+
+### Using on real websites
+
+- Keylet works on sites that accept **U2F / hardware 2FA security keys** (password plus tap), such as test accounts on GitHub, GitLab, Bitwarden, or self-hosted Nextcloud.
+- Passwordless **passkeys** (discoverable credentials stored on the device) require CTAP2 / FIDO2 (`CTAPHID_CBOR`), which is not implemented yet.
+- Always keep a backup 2FA method or recovery codes on any real account. Regular `pio run --target upload` leaves Flash Sector 7 (`0x08060000`) intact, so your master key and counter survive firmware updates.
 
 > [!TIP]
 > On Linux, `ModemManager` can probe newly attached `/dev/ttyACM*` devices for several seconds before releasing the port, which delays the first lines in `pio device monitor`.

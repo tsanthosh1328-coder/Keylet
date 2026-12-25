@@ -109,4 +109,13 @@ Keylet/
 - [x] **Milestone 2 — `CTAPHID` Framing:** Handle `INIT`, `PING`, `WINK`, `ERROR`, and multi-packet reassembly for `MSG` frames.
 - [x] **Milestone 3 — `U2F_VERSION` & Crypto Primitives:** Respond `"U2F_V2"` over `CTAPHID_MSG`; integrate `SHA-256`, `micro-ecc` (P-256), and `AES-128` for key handles; persist counter in Flash.
 - [x] **Milestone 4 — `U2F_REGISTER` & `U2F_AUTHENTICATE`:** Full browser registration and login tested on `webauthn.io` with `PA0` button tap and `KEEPALIVE` blinks.
-- [ ] **Milestone 5 — Polish:** Proper `README.md`, Flash counter wear-leveling, optional `RDP` readout protection notes, and optional CTAP2 (FIDO2) upgrade path.
+- [x] **Milestone 5 — Polish:** Proper `README.md`, Flash counter wear-leveling, optional `RDP` readout protection notes, and optional CTAP2 (FIDO2) upgrade path.
+
+---
+
+## 6. Flash Persistence & Security Notes
+
+- **Sector 7 (`0x08060000`, 128 KB):** Stores a 64-byte header (`"KEYL"` magic + 32-byte device master key) followed by an append-only log of 32-bit monotonic counters (`~32,752` increments before a sector erase/compaction). Regular `pio run --target upload` updates firmware in Sectors 0–2 and preserves registrations.
+- **USB Serial Number:** Derived dynamically from the STM32F411 96-bit `UID_BASE` (`0x1FFF7A10`, 24 hex characters).
+- **Optional Flash Readout Protection (`RDP` Level 1):** Can be enabled via STM32CubeProgrammer or OpenOCD to block casual SWD dumping of Sector 7's master key. Reverting `RDP` Level 1 back to Level 0 triggers a **full mass erase** (wiping the master key and counter).
+- **CTAP2 (FIDO2) Upgrade Path:** The existing `CTAPHID` framing layer, `SHA-256`, `AES-128`, `micro-ecc` P-256, and Sector 7 storage can be reused directly. Adding passkeys requires `CTAPHID_CBOR` (`0x10`), a minimal CBOR encoder/decoder, `KEEPALIVE` during `CBOR` requests, discoverable credential records in Flash, and optional `ClientPIN` (`ECDH` + `HMAC-SHA256`).
