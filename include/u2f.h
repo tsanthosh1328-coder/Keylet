@@ -8,6 +8,17 @@
 #define U2F_INS_AUTHENTICATE        0x02U
 #define U2F_INS_VERSION             0x03U
 
+/* U2F_AUTHENTICATE P1 control byte */
+#define U2F_AUTH_CHECK_ONLY         0x07U
+#define U2F_AUTH_ENFORCE_UP         0x03U
+#define U2F_AUTH_DONT_ENFORCE_UP    0x08U
+
+/* U2F parameter sizes */
+#define U2F_CHALLENGE_SIZE          32U
+#define U2F_APP_PARAM_SIZE          32U
+#define U2F_KEY_HANDLE_SIZE         64U   /* 32B AES-128-CBC(priv) + 32B HMAC-SHA256 */
+#define U2F_UP_TIMEOUT_MS           15000U
+
 /* ISO 7816-4 / U2F status words */
 #define U2F_SW_NO_ERROR             0x9000U
 #define U2F_SW_CONDITIONS_NOT_SAT   0x6985U

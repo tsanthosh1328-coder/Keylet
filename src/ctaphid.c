@@ -65,6 +65,7 @@ static struct {
 } tx;
 
 static uint32_t next_cid = 0x00000001U;
+static uint32_t active_cid = 0U;
 
 /* WINK LED sequence state */
 static bool     wink_active   = false;
@@ -238,9 +239,11 @@ static void dispatch_message(void)
             send_error(cid, CTAPHID_ERR_INVALID_CID);
             break;
         }
+        active_cid = cid;
         static uint8_t msg_resp[CTAPHID_MAX_PAYLOAD_SIZE];
         uint16_t resp_len = ctaphid_handle_msg(rx.buf, len,
                                                msg_resp, sizeof(msg_resp));
+        active_cid = 0U;
         if (resp_len == 0U) {
             send_error(cid, CTAPHID_ERR_OTHER);
         } else {
@@ -394,6 +397,67 @@ void ctaphid_tx_complete(void)
 bool ctaphid_is_winking(void)
 {
     return wink_active;
+}
+
+bool ctaphid_wait_for_up(uint32_t timeout_ms)
+{
+    uint32_t start     = HAL_GetTick();
+    uint32_t last_ka   = start;
+    uint32_t last_led  = start;
+    bool     confirmed = false;
+
+    dbg_log("U2F waiting for PA0 tap...\r\n");
+    LED_ON();
+
+    while ((HAL_GetTick() - start) < timeout_ms) {
+        tud_task();
+        uint32_t now = HAL_GetTick();
+
+        /* Blink PC13 briskly to prompt user tap */
+        if ((now - last_led) >= 120U) {
+            last_led = now;
+            LED_TOGGLE();
+        }
+
+        /* Send CTAPHID_KEEPALIVE(UPNEEDED) every 100 ms */
+        if (active_cid != 0U && tud_hid_ready() && (now - last_ka) >= 100U) {
+            last_ka = now;
+            uint8_t pkt[CTAPHID_PACKET_SIZE];
+            memset(pkt, 0, sizeof(pkt));
+            write_cid(pkt, active_cid);
+            pkt[4] = (uint8_t)(CTAPHID_KEEPALIVE | CTAPHID_TYPE_INIT);
+            pkt[5] = 0x00U;
+            pkt[6] = 0x01U;
+            pkt[7] = CTAPHID_STATUS_UPNEEDED;
+            (void)tud_hid_report(0, pkt, sizeof(pkt));
+        }
+
+        if (BTN_PRESSED()) {
+            /* Brief debounce */
+            uint32_t db_start = HAL_GetTick();
+            while ((HAL_GetTick() - db_start) < 25U) {
+                tud_task();
+            }
+            if (BTN_PRESSED()) {
+                confirmed = true;
+                break;
+            }
+        }
+    }
+
+    LED_OFF();
+    if (confirmed) {
+        dbg_log("U2F PA0 tap confirmed\r\n");
+    } else {
+        dbg_log("U2F PA0 tap timed out\r\n");
+    }
+
+    /* Wait briefly for any in-flight KEEPALIVE packet to clear */
+    uint32_t flush_start = HAL_GetTick();
+    while (!tud_hid_ready() && (HAL_GetTick() - flush_start) < 100U) {
+        tud_task();
+    }
+    return confirmed;
 }
 
 void ctaphid_task(void)

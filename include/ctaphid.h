@@ -61,6 +61,13 @@ void ctaphid_tx_complete(void);
 bool ctaphid_is_winking(void);
 
 /*
+ * Wait for a physical PA0 button tap while pumping USB and sending
+ * CTAPHID_KEEPALIVE (UPNEEDED) every 100 ms. Returns true if tapped before
+ * timeout_ms expires, false on timeout.
+ */
+bool ctaphid_wait_for_up(uint32_t timeout_ms);
+
+/*
  * Application hook for CTAPHID_MSG (U2F APDU) payloads.
  * Returns response length written to `resp` (max `resp_max`), or 0 on error.
  * Default weak implementation returns SW_INS_NOT_SUPPORTED (0x6D00).

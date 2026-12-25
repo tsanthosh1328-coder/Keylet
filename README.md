@@ -9,16 +9,17 @@ It enumerates over the native USB-C port as a composite device exposing a 64-byt
 
 ## Current status
 
-USB enumeration, `CTAPHID` framing, `U2F_VERSION`, crypto primitives, and Flash storage are verified on hardware:
+The full U2F (CTAP1) flow is implemented and verified end-to-end on hardware:
 
 - 96 MHz SYSCLK and exact 48 MHz USB clock from the 25 MHz HSE crystal.
 - Onboard `PC13` LED heartbeat (500 ms interval, 100 ms while `PA0` is held).
 - Composite TinyUSB device (`cafe:4004`, `Keylet U2F Token`) with FIDO `0xF1D0` HID (64-byte IN/OUT) and CDC serial output on `/dev/ttyACM0`.
-- `CTAPHID` framing (`INIT`, single- and multi-packet `PING`, `WINK`, `ERROR`, and 500 ms RX timeout), verified with `tools/test_ctaphid.py`.
+- `CTAPHID` framing (`INIT`, single- and multi-packet `PING`, `WINK`, `KEEPALIVE`, `ERROR`, and 500 ms RX timeout), verified with `tools/test_ctaphid.py`.
 - `U2F_VERSION` (`INS=0x03`) returning `"U2F_V2"` (`0x9000`).
-- `SHA-256`, `HMAC-SHA256`, `AES-128` (block + CBC), and `micro-ecc` P-256 (`uECC_PLATFORM=0` portable C), passing startup self-tests (`crypto=OK`).
-- Persistent master key and append-only monotonic counter in STM32F411 Sector 7 (`0x08060000`, `storage=OK counter=0`).
-- `U2F_REGISTER` and `U2F_AUTHENTICATE` are stubbed to `0x6D00` and are not implemented yet. See [SPEC.md](SPEC.md) for the full architecture and milestone list.
+- `U2F_REGISTER` (`INS=0x01`) with `PA0` tap confirmation, stateless 64-byte key handles (`AES-128-CBC` + `HMAC-SHA256`), and a self-signed P-256 X.509 DER attestation certificate (`282` bytes).
+- `U2F_AUTHENTICATE` (`INS=0x02`) supporting `check-only` (`0x07`), `enforce-UP` (`0x03`), and `dont-enforce-UP` (`0x08`) with origin verification and persistent monotonic counter increments in STM32F411 Sector 7 (`0x08060000`).
+- `SHA-256`, `HMAC-SHA256`, `AES-128` (block + CBC), and `micro-ecc` P-256 (`uECC_PLATFORM=0` portable C), passing startup self-tests (`crypto=OK`, `storage=OK`).
+- Verified end-to-end with `tools/test_u2f.py` (attestation and assertion ECDSA signatures verified on host). See [SPEC.md](SPEC.md) for the full architecture and milestone list.
 
 ## Hardware requirements
 
@@ -97,10 +98,22 @@ Open the debug CDC serial monitor:
 pio device monitor
 ```
 
-Expected output (every 2 seconds):
+Expected output (press Enter if connected after boot):
 
 ```text
-Keylet alive (HID 0xF1D0 + CDC)
+Keylet ready (CTAPHID 0xF1D0 + CDC) | step=4 crypto=OK storage=OK counter=0
+```
+
+Run the `CTAPHID` framing test:
+
+```bash
+python3 tools/test_ctaphid.py
+```
+
+Run the end-to-end U2F test (requires `cryptography`; prompts twice to tap `PA0`):
+
+```bash
+python3 tools/test_u2f.py
 ```
 
 > [!TIP]
