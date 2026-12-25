@@ -82,9 +82,13 @@ void cbor_enc_bstr(cbor_enc_t *e, uint8_t const *data, size_t len)
 
 void cbor_enc_tstr(cbor_enc_t *e, char const *str)
 {
-    size_t slen = strlen(str);
-    enc_head(e, CBOR_MT_TSTR, slen);
-    enc_bytes(e, (uint8_t const *)str, slen);
+    cbor_enc_tstr_n(e, str, strlen(str));
+}
+
+void cbor_enc_tstr_n(cbor_enc_t *e, char const *str, size_t len)
+{
+    enc_head(e, CBOR_MT_TSTR, len);
+    enc_bytes(e, (uint8_t const *)str, len);
 }
 
 void cbor_enc_array(cbor_enc_t *e, size_t count)

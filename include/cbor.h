@@ -32,6 +32,7 @@ void cbor_enc_uint(cbor_enc_t *e, uint64_t val);
 void cbor_enc_int(cbor_enc_t *e, int64_t val);
 void cbor_enc_bstr(cbor_enc_t *e, uint8_t const *data, size_t len);
 void cbor_enc_tstr(cbor_enc_t *e, char const *str);
+void cbor_enc_tstr_n(cbor_enc_t *e, char const *str, size_t len);
 void cbor_enc_array(cbor_enc_t *e, size_t count);
 void cbor_enc_map(cbor_enc_t *e, size_t count);
 void cbor_enc_bool(cbor_enc_t *e, bool val);

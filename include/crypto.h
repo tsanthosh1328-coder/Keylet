@@ -7,10 +7,12 @@
 
 #define CRYPTO_SHA256_SIZE      32U
 #define CRYPTO_AES128_KEY_SIZE  16U
+#define CRYPTO_AES256_KEY_SIZE  32U
 #define CRYPTO_AES128_BLOCK     16U
 #define CRYPTO_P256_PRIV_SIZE   32U
 #define CRYPTO_P256_PUB_SIZE    64U  /* raw X(32) || Y(32) */
 #define CRYPTO_P256_SIG_SIZE    64U  /* raw R(32) || S(32) */
+#define CRYPTO_P256_ECDH_SIZE   32U  /* shared X coordinate */
 
 /* Non-elidable secret memory wipe (volatile loop + compiler barrier). */
 void crypto_memzero(void *ptr, size_t len);
@@ -47,6 +49,14 @@ void crypto_aes128_cbc_decrypt(uint8_t const key[CRYPTO_AES128_KEY_SIZE],
                                uint8_t const iv[CRYPTO_AES128_BLOCK],
                                uint8_t const *in, uint8_t *out, size_t len);
 
+/* AES-256 CBC (CTAP2 ClientPIN PIN/UV Auth Protocol 1) */
+void crypto_aes256_cbc_encrypt(uint8_t const key[CRYPTO_AES256_KEY_SIZE],
+                               uint8_t const iv[CRYPTO_AES128_BLOCK],
+                               uint8_t const *in, uint8_t *out, size_t len);
+void crypto_aes256_cbc_decrypt(uint8_t const key[CRYPTO_AES256_KEY_SIZE],
+                               uint8_t const iv[CRYPTO_AES128_BLOCK],
+                               uint8_t const *in, uint8_t *out, size_t len);
+
 /*
  * Hobby PRNG (NOT hardware TRNG — STM32F411 has no RNG peripheral).
  * Seeded from 96-bit MCU UID, SysTick, HAL_GetTick, and caller entropy.
@@ -64,6 +74,9 @@ bool crypto_p256_sign(uint8_t const priv[CRYPTO_P256_PRIV_SIZE],
 bool crypto_p256_verify(uint8_t const pub[CRYPTO_P256_PUB_SIZE],
                         uint8_t const hash[CRYPTO_SHA256_SIZE],
                         uint8_t const sig[CRYPTO_P256_SIG_SIZE]);
+bool crypto_p256_ecdh(uint8_t const priv[CRYPTO_P256_PRIV_SIZE],
+                      uint8_t const peer_pub[CRYPTO_P256_PUB_SIZE],
+                      uint8_t secret[CRYPTO_P256_ECDH_SIZE]);
 
 /* Encode a 64-byte raw (R||S) ECDSA signature into ASN.1 DER (max 72 bytes). */
 size_t crypto_sig_to_der(uint8_t const raw_sig[CRYPTO_P256_SIG_SIZE], uint8_t *der);

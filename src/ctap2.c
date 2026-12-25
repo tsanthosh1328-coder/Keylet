@@ -2,6 +2,8 @@
 #include "cbor.h"
 #include "crypto.h"
 #include "ctaphid.h"
+#include "pin.h"
+#include "rk.h"
 #include "storage.h"
 #include "u2f.h"
 #include "u2f_attest.h"
@@ -37,7 +39,7 @@ static uint16_t handle_get_info(uint8_t *resp, uint16_t resp_max)
     resp[0] = CTAP2_OK;
     cbor_enc_init(&e, &resp[1], (size_t)(resp_max - 1U));
 
-    cbor_enc_map(&e, 4U);
+    cbor_enc_map(&e, 5U);
 
     /* 0x01: versions */
     cbor_enc_uint(&e, 1U);
@@ -49,19 +51,26 @@ static uint16_t handle_get_info(uint8_t *resp, uint16_t resp_max)
     cbor_enc_uint(&e, 3U);
     cbor_enc_bstr(&e, keylet_aaguid, sizeof(keylet_aaguid));
 
-    /* 0x04: options (canonical key order: len then lex -> "rk", "up", "plat") */
+    /* 0x04: options (canonical: len then lex -> "rk", "up", "plat", "clientPin") */
     cbor_enc_uint(&e, 4U);
-    cbor_enc_map(&e, 3U);
+    cbor_enc_map(&e, 4U);
     cbor_enc_tstr(&e, "rk");
-    cbor_enc_bool(&e, false);
+    cbor_enc_bool(&e, true);
     cbor_enc_tstr(&e, "up");
     cbor_enc_bool(&e, true);
     cbor_enc_tstr(&e, "plat");
     cbor_enc_bool(&e, false);
+    cbor_enc_tstr(&e, "clientPin");
+    cbor_enc_bool(&e, pin_is_set());
 
     /* 0x05: maxMsgSize */
     cbor_enc_uint(&e, 5U);
     cbor_enc_uint(&e, 1200U);
+
+    /* 0x06: pinUvAuthProtocols */
+    cbor_enc_uint(&e, 6U);
+    cbor_enc_array(&e, 1U);
+    cbor_enc_uint(&e, 1U);
 
     if (e.err) {
         return write_status(resp, CTAP2_ERR_OTHER);
@@ -142,6 +151,10 @@ static uint16_t handle_make_credential(uint8_t const *payload, uint16_t payload_
     size_t cdh_len       = 0U;
     char const *rp_id    = NULL;
     size_t rp_id_len     = 0U;
+    uint8_t const *user_id = NULL;
+    size_t user_id_len     = 0U;
+    char const *user_name  = NULL;
+    size_t user_name_len   = 0U;
     bool has_user        = false;
     bool has_params      = false;
     bool supports_es256  = false;
@@ -150,6 +163,10 @@ static uint16_t handle_make_credential(uint8_t const *payload, uint16_t payload_
     uint8_t const *excl_start = NULL;
     size_t excl_bytes         = 0U;
     size_t excl_count         = 0U;
+    uint8_t const *pin_param  = NULL;
+    size_t pin_param_len      = 0U;
+    uint64_t pin_proto        = 1U;
+    bool has_pin_param        = false;
 
     for (size_t i = 0U; i < top_len; ++i) {
         uint64_t key = 0U;
@@ -194,8 +211,23 @@ static uint16_t handle_make_credential(uint8_t const *payload, uint16_t payload_
                 return write_status(resp, CTAP2_ERR_INVALID_CBOR);
             }
             for (size_t j = 0U; j < user_len; ++j) {
-                if (!cbor_dec_skip(&d) || !cbor_dec_skip(&d)) {
+                char const *uk = NULL;
+                size_t uklen   = 0U;
+                if (!cbor_dec_tstr(&d, &uk, &uklen)) {
                     return write_status(resp, CTAP2_ERR_INVALID_CBOR);
+                }
+                if (tstr_eq(uk, uklen, "id")) {
+                    if (!cbor_dec_bstr(&d, &user_id, &user_id_len)) {
+                        return write_status(resp, CTAP2_ERR_INVALID_CBOR);
+                    }
+                } else if (tstr_eq(uk, uklen, "name")) {
+                    if (!cbor_dec_tstr(&d, &user_name, &user_name_len)) {
+                        return write_status(resp, CTAP2_ERR_INVALID_CBOR);
+                    }
+                } else {
+                    if (!cbor_dec_skip(&d)) {
+                        return write_status(resp, CTAP2_ERR_INVALID_CBOR);
+                    }
                 }
             }
             has_user = true;
@@ -285,6 +317,19 @@ static uint16_t handle_make_credential(uint8_t const *payload, uint16_t payload_
             break;
         }
 
+        case 8U: /* pinUvAuthParam */
+            if (!cbor_dec_bstr(&d, &pin_param, &pin_param_len)) {
+                return write_status(resp, CTAP2_ERR_INVALID_CBOR);
+            }
+            has_pin_param = true;
+            break;
+
+        case 9U: /* pinUvAuthProtocol */
+            if (!cbor_dec_uint(&d, &pin_proto)) {
+                return write_status(resp, CTAP2_ERR_INVALID_CBOR);
+            }
+            break;
+
         default:
             if (!cbor_dec_skip(&d)) {
                 return write_status(resp, CTAP2_ERR_INVALID_CBOR);
@@ -299,11 +344,28 @@ static uint16_t handle_make_credential(uint8_t const *payload, uint16_t payload_
     if (cdh_len != CRYPTO_SHA256_SIZE) {
         return write_status(resp, CTAP2_ERR_INVALID_LENGTH);
     }
-    if (opt_rk || opt_uv) {
-        return write_status(resp, CTAP2_ERR_UNSUPPORTED_OPTION);
+    if (opt_uv) {
+        return write_status(resp, CTAP2_ERR_INVALID_OPTION);
     }
     if (!supports_es256) {
         return write_status(resp, CTAP2_ERR_UNSUPPORTED_ALGORITHM);
+    }
+
+    /* Validate PIN/UV auth param (Protocol 1) */
+    bool uv_verified = false;
+    if (has_pin_param) {
+        if (pin_proto != 1U || !pin_is_set()) {
+            return write_status(resp, CTAP2_ERR_PIN_INVALID);
+        }
+        if (pin_param_len == 0U) {
+            return write_status(resp, CTAP2_ERR_PIN_AUTH_INVALID);
+        }
+        if (!pin_verify_auth_param(cdh, cdh_len, pin_param, pin_param_len)) {
+            return write_status(resp, CTAP2_ERR_PIN_AUTH_INVALID);
+        }
+        uv_verified = true;
+    } else if (pin_is_set()) {
+        return write_status(resp, CTAP2_ERR_PUAT_REQUIRED);
     }
 
     uint8_t rp_id_hash[CRYPTO_SHA256_SIZE];
@@ -351,6 +413,12 @@ static uint16_t handle_make_credential(uint8_t const *payload, uint16_t payload_
     u2f_wrap_key_handle(rp_id_hash, priv, kh);
     crypto_memzero(priv, sizeof(priv));
 
+    if (opt_rk) {
+        if (!rk_store(rp_id_hash, kh, user_id, user_id_len, user_name, user_name_len)) {
+            return write_status(resp, CTAP2_ERR_KEY_STORE_FULL);
+        }
+    }
+
     uint32_t counter = 0U;
     if (!storage_increment_counter(&counter)) {
         return write_status(resp, CTAP2_ERR_OTHER);
@@ -379,7 +447,7 @@ static uint16_t handle_make_credential(uint8_t const *payload, uint16_t payload_
     uint8_t auth_data[37U + 16U + 2U + U2F_KEY_HANDLE_SIZE + sizeof(cose_key)];
     size_t ad_len = 0U;
     memcpy(&auth_data[ad_len], rp_id_hash, 32U);               ad_len += 32U;
-    auth_data[ad_len++] = 0x41U;                               /* flags: UP(0x01) | AT(0x40) */
+    auth_data[ad_len++] = (uint8_t)(0x41U | (uv_verified ? 0x04U : 0x00U)); /* UP | AT | [UV] */
     auth_data[ad_len++] = (uint8_t)((counter >> 24) & 0xFFU);
     auth_data[ad_len++] = (uint8_t)((counter >> 16) & 0xFFU);
     auth_data[ad_len++] = (uint8_t)((counter >> 8) & 0xFFU);
@@ -462,6 +530,10 @@ static uint16_t handle_get_assertion(uint8_t const *payload, uint16_t payload_le
     size_t allow_count        = 0U;
     bool opt_up               = true;
     bool opt_uv               = false;
+    uint8_t const *pin_param  = NULL;
+    size_t pin_param_len      = 0U;
+    uint64_t pin_proto        = 1U;
+    bool has_pin_param        = false;
 
     for (size_t i = 0U; i < top_len; ++i) {
         uint64_t key = 0U;
@@ -518,6 +590,19 @@ static uint16_t handle_get_assertion(uint8_t const *payload, uint16_t payload_le
             break;
         }
 
+        case 6U: /* pinUvAuthParam */
+            if (!cbor_dec_bstr(&d, &pin_param, &pin_param_len)) {
+                return write_status(resp, CTAP2_ERR_INVALID_CBOR);
+            }
+            has_pin_param = true;
+            break;
+
+        case 7U: /* pinUvAuthProtocol */
+            if (!cbor_dec_uint(&d, &pin_proto)) {
+                return write_status(resp, CTAP2_ERR_INVALID_CBOR);
+            }
+            break;
+
         default:
             if (!cbor_dec_skip(&d)) {
                 return write_status(resp, CTAP2_ERR_INVALID_CBOR);
@@ -533,34 +618,53 @@ static uint16_t handle_get_assertion(uint8_t const *payload, uint16_t payload_le
         return write_status(resp, CTAP2_ERR_INVALID_LENGTH);
     }
     if (opt_uv) {
-        return write_status(resp, CTAP2_ERR_UNSUPPORTED_OPTION);
+        return write_status(resp, CTAP2_ERR_INVALID_OPTION);
     }
-    if (allow_count == 0U || allow_ptr == NULL) {
-        return write_status(resp, CTAP2_ERR_NO_CREDENTIALS);
+
+    bool uv_verified = false;
+    if (has_pin_param) {
+        if (pin_proto != 1U || !pin_is_set()) {
+            return write_status(resp, CTAP2_ERR_PIN_INVALID);
+        }
+        if (pin_param_len == 0U ||
+            !pin_verify_auth_param(cdh, cdh_len, pin_param, pin_param_len)) {
+            return write_status(resp, CTAP2_ERR_PIN_AUTH_INVALID);
+        }
+        uv_verified = true;
     }
 
     uint8_t rp_id_hash[CRYPTO_SHA256_SIZE];
     crypto_sha256((uint8_t const *)rp_id, rp_id_len, rp_id_hash);
 
-    /* Find first matching credential in allowList */
+    /* Find matching credential in allowList, or fall back to resident key store */
     uint8_t priv[CRYPTO_P256_PRIV_SIZE];
     uint8_t matched_kh[U2F_KEY_HANDLE_SIZE];
-    bool found = false;
+    rk_entry_t rk_match;
+    bool from_rk = false;
+    bool found   = false;
 
-    cbor_dec_t ad;
-    cbor_dec_init(&ad, allow_ptr, allow_bytes);
-    for (size_t j = 0U; j < allow_count; ++j) {
-        uint8_t const *id = NULL;
-        size_t id_len     = 0U;
-        if (!parse_cred_desc_id(&ad, &id, &id_len)) {
-            crypto_memzero(priv, sizeof(priv));
-            return write_status(resp, CTAP2_ERR_INVALID_CBOR);
+    if (allow_count > 0U && allow_ptr != NULL) {
+        cbor_dec_t ad;
+        cbor_dec_init(&ad, allow_ptr, allow_bytes);
+        for (size_t j = 0U; j < allow_count; ++j) {
+            uint8_t const *id = NULL;
+            size_t id_len     = 0U;
+            if (!parse_cred_desc_id(&ad, &id, &id_len)) {
+                crypto_memzero(priv, sizeof(priv));
+                return write_status(resp, CTAP2_ERR_INVALID_CBOR);
+            }
+            if (id != NULL && id_len == U2F_KEY_HANDLE_SIZE &&
+                u2f_unwrap_key_handle(rp_id_hash, id, priv)) {
+                memcpy(matched_kh, id, U2F_KEY_HANDLE_SIZE);
+                found = true;
+                break;
+            }
         }
-        if (id != NULL && id_len == U2F_KEY_HANDLE_SIZE &&
-            u2f_unwrap_key_handle(rp_id_hash, id, priv)) {
-            memcpy(matched_kh, id, U2F_KEY_HANDLE_SIZE);
-            found = true;
-            break;
+    } else if (rk_find_by_rp(rp_id_hash, &rk_match)) {
+        if (u2f_unwrap_key_handle(rp_id_hash, rk_match.cred_id, priv)) {
+            memcpy(matched_kh, rk_match.cred_id, U2F_KEY_HANDLE_SIZE);
+            from_rk = true;
+            found   = true;
         }
     }
 
@@ -586,7 +690,7 @@ static uint16_t handle_get_assertion(uint8_t const *payload, uint16_t payload_le
 
     uint8_t auth_data[37U];
     memcpy(&auth_data[0], rp_id_hash, 32U);
-    auth_data[32] = opt_up ? 0x01U : 0x00U;
+    auth_data[32] = (uint8_t)((opt_up ? 0x01U : 0x00U) | (uv_verified ? 0x04U : 0x00U));
     auth_data[33] = (uint8_t)((counter >> 24) & 0xFFU);
     auth_data[34] = (uint8_t)((counter >> 16) & 0xFFU);
     auth_data[35] = (uint8_t)((counter >> 8) & 0xFFU);
@@ -614,7 +718,7 @@ static uint16_t handle_get_assertion(uint8_t const *payload, uint16_t payload_le
     resp[0] = CTAP2_OK;
     cbor_enc_init(&e, &resp[1], (size_t)(resp_max - 1U));
 
-    cbor_enc_map(&e, 3U);
+    cbor_enc_map(&e, from_rk ? 4U : 3U);
     cbor_enc_uint(&e, 1U);                         /* credential */
     cbor_enc_map(&e, 2U);
     cbor_enc_tstr(&e, "id");
@@ -627,6 +731,18 @@ static uint16_t handle_get_assertion(uint8_t const *payload, uint16_t payload_le
 
     cbor_enc_uint(&e, 3U);                         /* signature */
     cbor_enc_bstr(&e, der_sig, der_len);
+
+    if (from_rk) {
+        cbor_enc_uint(&e, 4U);                     /* user (for discoverable assertion) */
+        size_t ufields = (rk_match.user_name_len > 0U) ? 2U : 1U;
+        cbor_enc_map(&e, ufields);
+        cbor_enc_tstr(&e, "id");
+        cbor_enc_bstr(&e, rk_match.user_id, rk_match.user_id_len);
+        if (rk_match.user_name_len > 0U) {
+            cbor_enc_tstr(&e, "name");
+            cbor_enc_tstr_n(&e, (char const *)rk_match.user_name, rk_match.user_name_len);
+        }
+    }
 
     if (e.err) {
         return write_status(resp, CTAP2_ERR_OTHER);
@@ -660,6 +776,9 @@ uint16_t ctaphid_handle_cbor(uint8_t const *req, uint16_t req_len,
 
     case CTAP2_CMD_GET_ASSERTION:
         return handle_get_assertion(payload, payload_len, resp, resp_max);
+
+    case CTAP2_CMD_CLIENT_PIN:
+        return pin_handle_cbor(payload, payload_len, resp, resp_max);
 
     default:
         return write_status(resp, CTAP2_ERR_INVALID_COMMAND);

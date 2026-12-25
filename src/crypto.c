@@ -391,6 +391,142 @@ void crypto_aes128_cbc_decrypt(uint8_t const key[CRYPTO_AES128_KEY_SIZE],
 }
 
 /*---------------------------------------------------------------------------
+ * AES-256 (FIPS 197, 14 rounds for CTAP2 ClientPIN Protocol 1)
+ *---------------------------------------------------------------------------*/
+static void aes256_key_expansion(uint8_t const key[32], uint8_t rk[240])
+{
+    memcpy(rk, key, 32);
+    for (int i = 8; i < 60; ++i) {
+        uint8_t temp[4];
+        memcpy(temp, &rk[(i - 1) * 4], 4);
+        if ((i % 8) == 0) {
+            uint8_t t = temp[0];
+            temp[0] = (uint8_t)(aes_sbox[temp[1]] ^ aes_rcon[i / 8]);
+            temp[1] = aes_sbox[temp[2]];
+            temp[2] = aes_sbox[temp[3]];
+            temp[3] = aes_sbox[t];
+        } else if ((i % 8) == 4) {
+            for (int j = 0; j < 4; ++j) {
+                temp[j] = aes_sbox[temp[j]];
+            }
+        }
+        for (int j = 0; j < 4; ++j) {
+            rk[i * 4 + j] = (uint8_t)(rk[(i - 8) * 4 + j] ^ temp[j]);
+        }
+    }
+}
+
+static void aes256_encrypt_block(uint8_t const key[32],
+                                 uint8_t const in[16], uint8_t out[16])
+{
+    uint8_t rk[240];
+    uint8_t s[16];
+    aes256_key_expansion(key, rk);
+    memcpy(s, in, 16);
+
+    aes_add_round_key(s, &rk[0]);
+    for (int round = 1; round <= 14; ++round) {
+        for (int i = 0; i < 16; ++i) {
+            s[i] = aes_sbox[s[i]];
+        }
+        uint8_t t;
+        t = s[1]; s[1] = s[5]; s[5] = s[9];  s[9]  = s[13]; s[13] = t;
+        t = s[2]; s[2] = s[10]; s[10] = t;
+        t = s[6]; s[6] = s[14]; s[14] = t;
+        t = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t;
+
+        if (round < 14) {
+            for (int c = 0; c < 4; ++c) {
+                uint8_t *col = &s[c * 4];
+                uint8_t tmp  = col[0];
+                uint8_t tm   = (uint8_t)(col[0] ^ col[1] ^ col[2] ^ col[3]);
+                col[0] ^= (uint8_t)(tm ^ xtime((uint8_t)(col[0] ^ col[1])));
+                col[1] ^= (uint8_t)(tm ^ xtime((uint8_t)(col[1] ^ col[2])));
+                col[2] ^= (uint8_t)(tm ^ xtime((uint8_t)(col[2] ^ col[3])));
+                col[3] ^= (uint8_t)(tm ^ xtime((uint8_t)(col[3] ^ tmp)));
+            }
+        }
+        aes_add_round_key(s, &rk[round * 16]);
+    }
+    memcpy(out, s, 16);
+    crypto_memzero(rk, sizeof(rk));
+    crypto_memzero(s, sizeof(s));
+}
+
+static void aes256_decrypt_block(uint8_t const key[32],
+                                 uint8_t const in[16], uint8_t out[16])
+{
+    uint8_t rk[240];
+    uint8_t s[16];
+    aes256_key_expansion(key, rk);
+    memcpy(s, in, 16);
+
+    aes_add_round_key(s, &rk[14 * 16]);
+    for (int round = 13; round >= 0; --round) {
+        uint8_t t;
+        t = s[13]; s[13] = s[9];  s[9]  = s[5]; s[5] = s[1]; s[1] = t;
+        t = s[2];  s[2]  = s[10]; s[10] = t;
+        t = s[6];  s[6]  = s[14]; s[14] = t;
+        t = s[3];  s[3]  = s[7];  s[7]  = s[11]; s[11] = s[15]; s[15] = t;
+
+        for (int i = 0; i < 16; ++i) {
+            s[i] = aes_rsbox[s[i]];
+        }
+        aes_add_round_key(s, &rk[round * 16]);
+
+        if (round > 0) {
+            for (int c = 0; c < 4; ++c) {
+                uint8_t *col = &s[c * 4];
+                uint8_t a = col[0], b = col[1], d = col[2], e = col[3];
+                col[0] = (uint8_t)(gf_mul(a, 0x0e) ^ gf_mul(b, 0x0b) ^ gf_mul(d, 0x0d) ^ gf_mul(e, 0x09));
+                col[1] = (uint8_t)(gf_mul(a, 0x09) ^ gf_mul(b, 0x0e) ^ gf_mul(d, 0x0b) ^ gf_mul(e, 0x0d));
+                col[2] = (uint8_t)(gf_mul(a, 0x0d) ^ gf_mul(b, 0x09) ^ gf_mul(d, 0x0e) ^ gf_mul(e, 0x0b));
+                col[3] = (uint8_t)(gf_mul(a, 0x0b) ^ gf_mul(b, 0x0d) ^ gf_mul(d, 0x09) ^ gf_mul(e, 0x0e));
+            }
+        }
+    }
+    memcpy(out, s, 16);
+    crypto_memzero(rk, sizeof(rk));
+    crypto_memzero(s, sizeof(s));
+}
+
+void crypto_aes256_cbc_encrypt(uint8_t const key[CRYPTO_AES256_KEY_SIZE],
+                               uint8_t const iv[CRYPTO_AES128_BLOCK],
+                               uint8_t const *in, uint8_t *out, size_t len)
+{
+    uint8_t prev[16];
+    uint8_t blk[16];
+    memcpy(prev, iv, 16);
+    for (size_t off = 0U; off + 16U <= len; off += 16U) {
+        for (size_t i = 0U; i < 16U; ++i) {
+            blk[i] = (uint8_t)(in[off + i] ^ prev[i]);
+        }
+        aes256_encrypt_block(key, blk, &out[off]);
+        memcpy(prev, &out[off], 16);
+    }
+    crypto_memzero(prev, sizeof(prev));
+    crypto_memzero(blk, sizeof(blk));
+}
+
+void crypto_aes256_cbc_decrypt(uint8_t const key[CRYPTO_AES256_KEY_SIZE],
+                               uint8_t const iv[CRYPTO_AES128_BLOCK],
+                               uint8_t const *in, uint8_t *out, size_t len)
+{
+    uint8_t prev[16];
+    uint8_t dec[16];
+    memcpy(prev, iv, 16);
+    for (size_t off = 0U; off + 16U <= len; off += 16U) {
+        aes256_decrypt_block(key, &in[off], dec);
+        for (size_t i = 0U; i < 16U; ++i) {
+            out[off + i] = (uint8_t)(dec[i] ^ prev[i]);
+        }
+        memcpy(prev, &in[off], 16);
+    }
+    crypto_memzero(prev, sizeof(prev));
+    crypto_memzero(dec, sizeof(dec));
+}
+
+/*---------------------------------------------------------------------------
  * Hobby PRNG (SHA-256 counter DRBG seeded with MCU UID + ADC noise + timers)
  *---------------------------------------------------------------------------*/
 static uint8_t  rng_state[CRYPTO_SHA256_SIZE];
@@ -518,6 +654,13 @@ bool crypto_p256_verify(uint8_t const pub[CRYPTO_P256_PUB_SIZE],
     return uECC_verify(pub, hash, CRYPTO_SHA256_SIZE, sig, uECC_secp256r1()) == 1;
 }
 
+bool crypto_p256_ecdh(uint8_t const priv[CRYPTO_P256_PRIV_SIZE],
+                      uint8_t const peer_pub[CRYPTO_P256_PUB_SIZE],
+                      uint8_t secret[CRYPTO_P256_ECDH_SIZE])
+{
+    return uECC_shared_secret(peer_pub, priv, secret, uECC_secp256r1()) == 1;
+}
+
 static size_t encode_der_int(uint8_t const *in, size_t in_len, uint8_t *out)
 {
     size_t start = 0U;
@@ -587,6 +730,31 @@ bool crypto_self_test(void)
     }
     crypto_aes128_decrypt_block(aes_key, ct, pt);
     if (memcmp(pt, aes_pt, 16U) != 0) {
+        return false;
+    }
+
+    /* 2b. AES-256 FIPS-197 Appendix C.3 test vector */
+    static uint8_t const aes256_key[32] = {
+        0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,
+        0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,
+        0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17,
+        0x18,0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f
+    };
+    static uint8_t const aes256_pt[16] = {
+        0x00,0x11,0x22,0x33,0x44,0x55,0x66,0x77,
+        0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff
+    };
+    static uint8_t const aes256_ct_expected[16] = {
+        0x8e,0xa2,0xb7,0xca,0x51,0x67,0x45,0xbf,
+        0xea,0xfc,0x49,0x90,0x4b,0x49,0x60,0x89
+    };
+    uint8_t iv0[16] = {0};
+    crypto_aes256_cbc_encrypt(aes256_key, iv0, aes256_pt, ct, 16U);
+    if (memcmp(ct, aes256_ct_expected, 16U) != 0) {
+        return false;
+    }
+    crypto_aes256_cbc_decrypt(aes256_key, iv0, ct, pt, 16U);
+    if (memcmp(pt, aes256_pt, 16U) != 0) {
         return false;
     }
 

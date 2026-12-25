@@ -3,6 +3,8 @@
 #include "board.h"
 #include "crypto.h"
 #include "ctaphid.h"
+#include "pin.h"
+#include "rk.h"
 #include "storage.h"
 #include "tusb.h"
 #include "u2f.h"
@@ -21,12 +23,14 @@ static void print_status_banner(void)
 {
     char buf[160];
     int n = snprintf(buf, sizeof(buf),
-                     "Keylet ready (CTAPHID 0xF1D0 + CDC) | "
-                     "step=%u crypto=%s storage=%s counter=%lu\r\n",
+                     "Keylet ready (CTAP2/U2F + CDC) | "
+                     "step=%u crypto=%s storage=%s counter=%lu rk=%lu pin=%s\r\n",
                      (unsigned)init_step,
                      crypto_ok ? "OK" : "FAIL",
                      storage_ok ? "OK" : "FAIL",
-                     (unsigned long)storage_get_counter());
+                     (unsigned long)storage_get_counter(),
+                     (unsigned long)rk_count_active(),
+                     pin_is_set() ? "SET" : "UNSET");
     if (n > 0) {
         size_t len = ((size_t)n < sizeof(buf)) ? (size_t)n : (sizeof(buf) - 1U);
         tud_cdc_write(buf, len);
@@ -55,6 +59,9 @@ int main(void)
 
     init_step = 3U;
     crypto_ok = crypto_self_test();
+    if (crypto_ok) {
+        (void)pin_init();
+    }
 
     u2f_set_ready(storage_ok && crypto_ok);
 
