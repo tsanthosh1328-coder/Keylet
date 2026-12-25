@@ -107,6 +107,6 @@ Keylet/
 
 - [x] **Milestone 1 — Bring-up & USB Enumeration:** 96 MHz/48 MHz clock, `PC13` LED blink, `PA0` button read, TinyUSB composite HID (`0xF1D0`) + CDC debug port visible to Linux (`lsusb`).
 - [x] **Milestone 2 — `CTAPHID` Framing:** Handle `INIT`, `PING`, `WINK`, `ERROR`, and multi-packet reassembly for `MSG` frames.
-- [ ] **Milestone 3 — `U2F_VERSION` & Crypto Primitives:** Respond `"U2F_V2"` over `CTAPHID_MSG`; integrate `SHA-256`, `micro-ecc` (P-256), and `AES-128` for key handles; persist counter in Flash.
+- [x] **Milestone 3 — `U2F_VERSION` & Crypto Primitives:** Respond `"U2F_V2"` over `CTAPHID_MSG`; integrate `SHA-256`, `micro-ecc` (P-256), and `AES-128` for key handles; persist counter in Flash.
 - [ ] **Milestone 4 — `U2F_REGISTER` & `U2F_AUTHENTICATE`:** Full browser registration and login tested on `webauthn.io` with `PA0` button tap and `KEEPALIVE` blinks.
 - [ ] **Milestone 5 — Polish:** Proper `README.md`, Flash counter wear-leveling, optional `RDP` readout protection notes, and optional CTAP2 (FIDO2) upgrade path.

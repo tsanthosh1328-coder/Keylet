@@ -1,12 +1,36 @@
+#include <stdio.h>
 #include <string.h>
 #include "board.h"
+#include "crypto.h"
 #include "ctaphid.h"
+#include "storage.h"
 #include "tusb.h"
 
 static void SystemClock_Config(void);
 static void GPIO_Init(void);
 static void USB_Init(void);
 static void Error_Handler(void);
+
+static bool crypto_ok    = false;
+static bool storage_ok   = false;
+static uint8_t init_step = 0U; /* 0=boot, 1=rng, 2=storage, 3=crypto, 4=done */
+
+static void print_status_banner(void)
+{
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf),
+                     "Keylet ready (CTAPHID 0xF1D0 + CDC) | "
+                     "step=%u crypto=%s storage=%s counter=%lu\r\n",
+                     (unsigned)init_step,
+                     crypto_ok ? "OK" : "FAIL",
+                     storage_ok ? "OK" : "FAIL",
+                     (unsigned long)storage_get_counter());
+    if (n > 0) {
+        size_t len = ((size_t)n < sizeof(buf)) ? (size_t)n : (sizeof(buf) - 1U);
+        tud_cdc_write(buf, len);
+        tud_cdc_write_flush();
+    }
+}
 
 int main(void)
 {
@@ -17,14 +41,33 @@ int main(void)
 
     LED_OFF();
 
+    /* Bring up USB first so enumeration and CDC never wait on Flash/ECC */
     ctaphid_init();
     tusb_init();
+
+    init_step = 1U;
+    crypto_rng_init();
+
+    init_step = 2U;
+    storage_ok = storage_init();
+
+    init_step = 3U;
+    crypto_ok = crypto_self_test();
+
+    init_step = 4U;
 
     uint32_t last_blink = HAL_GetTick();
 
     while (1) {
         tud_task();
         ctaphid_task();
+
+        /* Press any key in the serial monitor to print the status banner */
+        if (tud_cdc_available()) {
+            uint8_t drain[32];
+            (void)tud_cdc_read(drain, sizeof(drain));
+            print_status_banner();
+        }
 
         /* Idle heartbeat (yields PC13 to CTAPHID_WINK when active) */
         if (!ctaphid_is_winking()) {
@@ -47,9 +90,7 @@ void tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts)
     (void)rts;
 
     if (dtr) {
-        char const banner[] = "Keylet ready (CTAPHID 0xF1D0 + CDC)\r\n";
-        tud_cdc_write(banner, sizeof(banner) - 1U);
-        tud_cdc_write_flush();
+        print_status_banner();
     }
 }
 
@@ -171,6 +212,21 @@ void OTG_FS_IRQHandler(void)
 void SysTick_Handler(void)
 {
     HAL_IncTick();
+}
+
+void HardFault_Handler(void)
+{
+    /* Slow blinks: 1=rng, 2=storage, 3=crypto, 4=loop, 5=early */
+    uint32_t count = (init_step == 0U) ? 5U : (uint32_t)init_step;
+    while (1) {
+        for (uint32_t b = 0; b < count; ++b) {
+            LED_ON();
+            for (volatile uint32_t i = 0; i < 4500000U; ++i) { __NOP(); }
+            LED_OFF();
+            for (volatile uint32_t i = 0; i < 4500000U; ++i) { __NOP(); }
+        }
+        for (volatile uint32_t i = 0; i < 20000000U; ++i) { __NOP(); }
+    }
 }
 
 static void Error_Handler(void)

@@ -125,13 +125,19 @@ def main() -> int:
         assert rcid == cid and cmd == CMD_WINK and resp == b""
         print("[PASS] WINK  (PC13 should blink rapidly for 1s)")
 
-        # 5. CTAPHID_MSG stub (expects SW_INS_NOT_SUPPORTED 0x6D00)
-        send_msg(fd, cid, CMD_MSG, b"\x00\x03\x00\x00")
+        # 5. U2F_VERSION (INS=0x03) -> "U2F_V2" + SW_NO_ERROR (0x9000)
+        send_msg(fd, cid, CMD_MSG, b"\x00\x03\x00\x00\x00\x00\x00")
+        rcid, cmd, resp = recv_msg(fd)
+        assert rcid == cid and cmd == CMD_MSG and resp == b"U2F_V2\x90\x00", resp.hex()
+        print("[PASS] U2F   VERSION -> 'U2F_V2' (9000)")
+
+        # 6. U2F_REGISTER stub (INS=0x01) -> SW_INS_NOT_SUPPORTED (0x6D00)
+        send_msg(fd, cid, CMD_MSG, b"\x00\x01\x00\x00")
         rcid, cmd, resp = recv_msg(fd)
         assert rcid == cid and cmd == CMD_MSG and resp == b"\x6d\x00", resp.hex()
-        print("[PASS] MSG   stub -> 6d00 (SW_INS_NOT_SUPPORTED)")
+        print("[PASS] U2F   REGISTER stub -> 6d00 (SW_INS_NOT_SUPPORTED)")
 
-        # 6. Unknown command -> CTAPHID_ERROR(0x01)
+        # 7. Unknown command -> CTAPHID_ERROR(0x01)
         send_msg(fd, cid, 0x2A, b"")
         rcid, cmd, resp = recv_msg(fd)
         assert rcid == cid and cmd == CMD_ERROR and resp == b"\x01", resp.hex()
@@ -140,7 +146,7 @@ def main() -> int:
     finally:
         os.close(fd)
 
-    print("All Milestone 2 CTAPHID tests passed!")
+    print("All CTAPHID + U2F_VERSION tests passed!")
     return 0
 
 
