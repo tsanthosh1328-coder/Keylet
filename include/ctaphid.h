@@ -8,7 +8,7 @@
 #define CTAPHID_PACKET_SIZE         64U
 #define CTAPHID_INIT_DATA_SIZE      57U   /* 64 - 4(CID) - 1(CMD) - 2(BCNT) */
 #define CTAPHID_CONT_DATA_SIZE      59U   /* 64 - 4(CID) - 1(SEQ) */
-#define CTAPHID_MAX_PAYLOAD_SIZE    1024U
+#define CTAPHID_MAX_PAYLOAD_SIZE    1280U
 #define CTAPHID_TYPE_INIT           0x80U
 
 /* Special channel IDs */
@@ -20,6 +20,7 @@
 #define CTAPHID_LOCK                0x04U
 #define CTAPHID_INIT                0x06U
 #define CTAPHID_WINK                0x08U
+#define CTAPHID_CBOR                0x10U
 #define CTAPHID_KEEPALIVE           0x3BU
 #define CTAPHID_ERROR               0x3FU
 
@@ -74,5 +75,13 @@ bool ctaphid_wait_for_up(uint32_t timeout_ms);
  */
 uint16_t ctaphid_handle_msg(uint8_t const *req, uint16_t req_len,
                             uint8_t *resp, uint16_t resp_max);
+
+/*
+ * Application hook for CTAPHID_CBOR (CTAP2) payloads.
+ * Returns response length written to `resp` (max `resp_max`), or 0 on error.
+ * Default weak implementation returns CTAP2_ERR_INVALID_COMMAND (0x01).
+ */
+uint16_t ctaphid_handle_cbor(uint8_t const *req, uint16_t req_len,
+                             uint8_t *resp, uint16_t resp_max);
 
 #endif /* KEYLET_CTAPHID_H */

@@ -70,6 +70,7 @@ static struct {
 
 static uint32_t next_cid = 0x00000001U;
 static uint32_t active_cid = 0U;
+static uint8_t  active_cmd = 0U;
 
 /* WINK LED sequence state */
 static bool     wink_active   = false;
@@ -209,7 +210,7 @@ static void dispatch_message(void)
         resp[13] = 1U;                           /* Device version major */
         resp[14] = 0U;                           /* Device version minor */
         resp[15] = 0U;                           /* Device version build */
-        resp[16] = CTAPHID_CAP_WINK;             /* Capabilities: WINK, supports MSG */
+        resp[16] = (uint8_t)(CTAPHID_CAP_WINK | CTAPHID_CAP_CBOR); /* WINK + CBOR + MSG */
         dbg_logf("CTAPHID INIT -> cid=0x%08lx cap=0x%02x len=%u\r\n",
                  (unsigned long)new_cid, (unsigned)resp[16], (unsigned)sizeof(resp));
         tx_start(cid, CTAPHID_INIT, resp, sizeof(resp));
@@ -247,10 +248,12 @@ static void dispatch_message(void)
             break;
         }
         active_cid = cid;
+        active_cmd = CTAPHID_MSG;
         static uint8_t msg_resp[CTAPHID_MAX_PAYLOAD_SIZE];
         uint16_t resp_len = ctaphid_handle_msg(rx.buf, len,
                                                msg_resp, sizeof(msg_resp));
         active_cid = 0U;
+        active_cmd = 0U;
         if (resp_len == 0U || resp_len > CTAPHID_MAX_PAYLOAD_SIZE) {
             send_error(cid, CTAPHID_ERR_OTHER);
         } else {
@@ -260,6 +263,30 @@ static void dispatch_message(void)
             dbg_logf("CTAPHID TX  cid=0x%08lx len=%u sw=0x%04lx\r\n",
                      (unsigned long)cid, (unsigned)resp_len, (unsigned long)sw);
             if (!tx_start(cid, CTAPHID_MSG, msg_resp, resp_len)) {
+                send_error(cid, CTAPHID_ERR_OTHER);
+            }
+        }
+        break;
+    }
+
+    case CTAPHID_CBOR: {
+        if (cid == CTAPHID_CID_BROADCAST) {
+            send_error(cid, CTAPHID_ERR_INVALID_CID);
+            break;
+        }
+        active_cid = cid;
+        active_cmd = CTAPHID_CBOR;
+        static uint8_t cbor_resp[CTAPHID_MAX_PAYLOAD_SIZE];
+        uint16_t resp_len = ctaphid_handle_cbor(rx.buf, len,
+                                                cbor_resp, sizeof(cbor_resp));
+        active_cid = 0U;
+        active_cmd = 0U;
+        if (resp_len == 0U || resp_len > CTAPHID_MAX_PAYLOAD_SIZE) {
+            send_error(cid, CTAPHID_ERR_OTHER);
+        } else {
+            dbg_logf("CTAP2   TX  cid=0x%08lx len=%u st=0x%02x\r\n",
+                     (unsigned long)cid, (unsigned)resp_len, (unsigned)cbor_resp[0]);
+            if (!tx_start(cid, CTAPHID_CBOR, cbor_resp, resp_len)) {
                 send_error(cid, CTAPHID_ERR_OTHER);
             }
         }
@@ -292,6 +319,19 @@ uint16_t ctaphid_handle_msg(uint8_t const *req, uint16_t req_len,
     return 2U;
 }
 
+__attribute__((weak))
+uint16_t ctaphid_handle_cbor(uint8_t const *req, uint16_t req_len,
+                             uint8_t *resp, uint16_t resp_max)
+{
+    (void)req;
+    (void)req_len;
+    if (resp_max < 1U) {
+        return 0U;
+    }
+    resp[0] = 0x01U; /* CTAP2_ERR_INVALID_COMMAND */
+    return 1U;
+}
+
 /*---------------------------------------------------------------------------
  * Public API
  *---------------------------------------------------------------------------*/
@@ -300,6 +340,8 @@ void ctaphid_init(void)
     rx_reset();
     memset(&tx, 0, sizeof(tx));
     next_cid    = 0x00000001U;
+    active_cid  = 0U;
+    active_cmd  = 0U;
     wink_active = false;
 }
 
@@ -442,12 +484,22 @@ bool ctaphid_wait_for_up(uint32_t timeout_ms)
         }
 
         /*
-         * NOTE: CTAPHID_KEEPALIVE (0x3B) is CTAP2-only (CTAPHID_CBOR).
-         * Sending it during CTAP1 U2F (CTAPHID_MSG) causes Chromium/Brave
-         * to drop the subsequent MSG response, so wait silently here while
-         * blinking PC13 to prompt the PA0 tap.
+         * Send CTAPHID_KEEPALIVE(UPNEEDED) every 100 ms during CTAP2
+         * (CTAPHID_CBOR) requests only. Omitted on CTAP1 U2F (CTAPHID_MSG)
+         * because Chromium/Brave drops the subsequent MSG response.
          */
-        (void)last_ka;
+        if (active_cmd == CTAPHID_CBOR && active_cid != 0U &&
+            tud_hid_ready() && (now - last_ka) >= 100U) {
+            last_ka = now;
+            uint8_t pkt[CTAPHID_PACKET_SIZE];
+            memset(pkt, 0, sizeof(pkt));
+            write_cid(pkt, active_cid);
+            pkt[4] = (uint8_t)(CTAPHID_KEEPALIVE | CTAPHID_TYPE_INIT);
+            pkt[5] = 0x00U;
+            pkt[6] = 0x01U;
+            pkt[7] = CTAPHID_STATUS_UPNEEDED;
+            (void)tud_hid_report(0, pkt, sizeof(pkt));
+        }
 
         if (BTN_PRESSED()) {
             /* Brief debounce */

@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "crypto.h"
 
 /* U2F (CTAP1) APDU instruction codes */
 #define U2F_INS_REGISTER            0x01U
@@ -30,5 +31,14 @@
 
 /* Fail-closed readiness gate: call after storage_init() and crypto_self_test(). */
 void u2f_set_ready(bool ready);
+bool u2f_is_ready(void);
+
+/* Shared stateless key-handle wrap/unwrap (reused by CTAP2). */
+void u2f_wrap_key_handle(uint8_t const app_param[U2F_APP_PARAM_SIZE],
+                         uint8_t const priv[CRYPTO_P256_PRIV_SIZE],
+                         uint8_t kh[U2F_KEY_HANDLE_SIZE]);
+bool u2f_unwrap_key_handle(uint8_t const app_param[U2F_APP_PARAM_SIZE],
+                           uint8_t const kh[U2F_KEY_HANDLE_SIZE],
+                           uint8_t priv[CRYPTO_P256_PRIV_SIZE]);
 
 #endif /* KEYLET_U2F_H */

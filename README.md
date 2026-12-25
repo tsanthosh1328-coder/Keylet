@@ -1,6 +1,6 @@
 # Keylet
 
-An **U2F (CTAP1) hardware security key** built on the STM32F411CEU6 (Black Pill V2.0) with PlatformIO (`stm32cube`) and TinyUSB.
+A **FIDO2 (CTAP2.0) and U2F (CTAP1) hardware security key** built on the STM32F411CEU6 (Black Pill V2.0) with PlatformIO (`stm32cube`) and TinyUSB.
 
 Plug it into USB-C, tap the onboard `KEY` button (`PA0`), and use it as a hardware 2FA security key in Chromium-based browsers and Firefox.
 
@@ -10,8 +10,9 @@ Plug it into USB-C, tap the onboard `KEY` button (`PA0`), and use it as a hardwa
 ## Features
 
 - Native FIDO `CTAPHID` over USB-C (`cafe:4004`, Usage Page `0xF1D0`) plus a debug CDC serial console
-- Full U2F flow: `U2F_VERSION`, `U2F_REGISTER`, and `U2F_AUTHENTICATE` (`check-only`, `enforce-UP`, `dont-enforce-UP`)
-- Stateless 64-byte origin-bound key handles (`AES-128-CBC` + `HMAC-SHA256`) and a self-signed P-256 X.509 attestation cert
+- **CTAP2.0 core:** `authenticatorGetInfo`, `authenticatorMakeCredential`, and `authenticatorGetAssertion` with a minimal bounds-checked CBOR codec, `packed` attestation, and `KEEPALIVE` support
+- **U2F (CTAP1) backwards compatibility:** `U2F_VERSION`, `U2F_REGISTER`, and `U2F_AUTHENTICATE`
+- Stateless 64-byte origin-bound key handles (`AES-128-CBC` + `HMAC-SHA256`) and a WebAuthn-compliant self-signed P-256 X.509v3 attestation cert
 - Physical presence tap on `PA0` with brisk `PC13` LED feedback
 - Power-loss-safe A/B dual-sector Flash storage (Sectors 6 & 7) for the device master key and monotonic counter
 - Hardened C implementation: `crypto_memzero()` on stack secrets, hashed USB serial, ADC noise seeding, `IWDG` watchdog, and zero warnings under strict GCC flags
@@ -51,7 +52,7 @@ Unplug and replug the Black Pill USB-C cable. To inspect debug logs, run `pio de
 
 Keylet works as a plug-and-play USB security key on **Linux, Windows, and macOS** (no drivers needed; only Linux needs the udev rule above).
 
-On real websites, Keylet works anywhere **hardware 2FA security keys** (password + tap) are accepted. Passwordless **passkeys** require CTAP2/FIDO2 (`CTAPHID_CBOR`), which is not implemented yet.
+On real websites, Keylet works anywhere **non-discoverable hardware 2FA security keys** (password + tap) are accepted. Sites requiring **discoverable passkeys (`rk: true`)** or a **device PIN (`clientPin`)** are not supported yet.
 
 ## Built with
 

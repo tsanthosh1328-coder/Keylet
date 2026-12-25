@@ -14,6 +14,11 @@ void u2f_set_ready(bool ready)
     u2f_ready = ready;
 }
 
+bool u2f_is_ready(void)
+{
+    return u2f_ready;
+}
+
 static uint16_t write_sw(uint8_t *resp, uint16_t sw)
 {
     resp[0] = (uint8_t)((sw >> 8) & 0xFFU);
@@ -35,9 +40,9 @@ static bool ct_equal(uint8_t const *a, uint8_t const *b, size_t len)
  *   kh[0..31]  = AES-128-CBC(master[0..15], iv=app_param[0..15], priv_key)
  *   kh[32..63] = HMAC-SHA256(master[16..31], app_param || kh[0..31])
  */
-static void wrap_key_handle(uint8_t const app_param[U2F_APP_PARAM_SIZE],
-                            uint8_t const priv[CRYPTO_P256_PRIV_SIZE],
-                            uint8_t kh[U2F_KEY_HANDLE_SIZE])
+void u2f_wrap_key_handle(uint8_t const app_param[U2F_APP_PARAM_SIZE],
+                         uint8_t const priv[CRYPTO_P256_PRIV_SIZE],
+                         uint8_t kh[U2F_KEY_HANDLE_SIZE])
 {
     uint8_t const *master  = storage_get_master_key();
     uint8_t const *aes_key = &master[0];
@@ -52,9 +57,9 @@ static void wrap_key_handle(uint8_t const app_param[U2F_APP_PARAM_SIZE],
     crypto_memzero(mac_in, sizeof(mac_in));
 }
 
-static bool unwrap_key_handle(uint8_t const app_param[U2F_APP_PARAM_SIZE],
-                              uint8_t const kh[U2F_KEY_HANDLE_SIZE],
-                              uint8_t priv[CRYPTO_P256_PRIV_SIZE])
+bool u2f_unwrap_key_handle(uint8_t const app_param[U2F_APP_PARAM_SIZE],
+                           uint8_t const kh[U2F_KEY_HANDLE_SIZE],
+                           uint8_t priv[CRYPTO_P256_PRIV_SIZE])
 {
     uint8_t const *master  = storage_get_master_key();
     uint8_t const *aes_key = &master[0];
@@ -135,7 +140,7 @@ static uint16_t handle_register(uint8_t const *data, uint16_t data_len,
     }
 
     uint8_t key_handle[U2F_KEY_HANDLE_SIZE];
-    wrap_key_handle(app_param, priv, key_handle);
+    u2f_wrap_key_handle(app_param, priv, key_handle);
     crypto_memzero(priv, sizeof(priv));
 
     /* Hash: 0x00 || app_param(32) || challenge(32) || key_handle(64) || 0x04 || pub(64) */
@@ -201,7 +206,7 @@ static uint16_t handle_authenticate(uint8_t p1,
     }
 
     uint8_t priv[CRYPTO_P256_PRIV_SIZE];
-    if (!unwrap_key_handle(app_param, kh, priv)) {
+    if (!u2f_unwrap_key_handle(app_param, kh, priv)) {
         return write_sw(resp, U2F_SW_WRONG_DATA);
     }
 
