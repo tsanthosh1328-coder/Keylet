@@ -1,121 +1,68 @@
-# Keylet — U2F (CTAP1) Hardware Security Key Specification
+# Keylet specification
 
-Target MCU: **STM32F411CEU6** (Black Pill V2.0, 128 KB SRAM, 512 KB Flash, 25 MHz HSE)  
-Toolchain: **PlatformIO (`framework = stm32cube`)** | **TinyUSB** | **ST-Link (SWD)**
+Target: **STM32F411CEU6** (Black Pill V2.0, 512 KB Flash, 128 KB SRAM, 25 MHz HSE)  
+Stack: **PlatformIO (`stm32cube`)** | **TinyUSB** (`v0.21.0`) | **micro-ecc** (`uECC_PLATFORM=0`, P-256 only)
 
-> **Scope note:** Keylet is a hobby/learning hardware authenticator. Because the STM32F411CEU6 has no dedicated hardware Secure Element or hardware TRNG, do not use it as the sole key for critical accounts.
-
----
-
-## 1. Hardware & Pinout
-
-No external components are required to get started—everything runs on the bare Black Pill.
+## Pinout and clocks
 
 | Pin(s) | Function | Notes |
 | :--- | :--- | :--- |
-| `PA0` | User presence button (`KEY`) | Onboard button, active-low (internal pull-up enabled) |
-| `PC13` | Status LED | Onboard blue LED, active-low |
-| `PA11`, `PA12` | `USB_OTG_FS_DM`, `USB_OTG_FS_DP` | `AF10` — Native USB-C port |
-| `PA13`, `PA14` | `SWDIO`, `SWCLK` | ST-Link SWD flashing & debugging |
-| `PH0`, `PH1` | `OSC_IN`, `OSC_OUT` | 25 MHz HSE crystal |
+| `PA0` | User button (`KEY`) | Active-low, internal pull-up |
+| `PC13` | Status LED | Active-low (500 ms idle, 120 ms awaiting tap) |
+| `PA11`, `PA12` | `USB_OTG_FS_DM`, `USB_OTG_FS_DP` | `AF10`, native USB-C (`NOVBUSSENS` set) |
+| `PA13`, `PA14` | `SWDIO`, `SWCLK` | ST-Link SWD |
 
-### Clock Tree
-- **HSE:** `25 MHz`
-- **PLL:** `PLLM = 25`, `PLLN = 192`, `PLLP = 2`, `PLLQ = 4`
-  - **SYSCLK / HCLK:** `96.000 MHz` *(chosen so USB gets exact `48.000 MHz`)*
-  - **APB1:** `48 MHz`
-  - **APB2:** `96 MHz`
-  - **USB OTG FS:** `48.000 MHz` (exact)
+Clock tree: 25 MHz HSE -> PLL (`M=25, N=192, P=2, Q=4`) -> **96 MHz SYSCLK**, **48 MHz APB1**, **96 MHz APB2**, exact **48 MHz USB**.  
+Watchdog: `IWDG` (~8.2 s timeout via ~32 kHz LSI `/64`, reload `4095`), fed in the main loop and while waiting for `PA0`.
 
----
+## USB interfaces
 
-## 2. USB Architecture (TinyUSB Composite Device)
+Composite device (`VID 0xCAFE`, `PID 0x4004`):
 
-Keylet enumerates as a composite USB device over the single USB-C port:
+- **HID (`0xF1D0`):** 64-byte interrupt IN/OUT for `CTAPHID` (native OS/browser WebAuthn).
+- **CDC:** Virtual COM port (`115200` baud) for `CTAPHID` debug logs and status banner (press Enter to reprint).
+- **Serial number:** First 12 bytes of `SHA-256("KEYLET-SERIAL-V1" || UID_BASE)` as 24 uppercase hex chars.
 
-1. **HID Interface — FIDO `CTAPHID`**
-   - Usage Page: `0xF1D0` (FIDO Alliance)
-   - Report size: `64` bytes IN + `64` bytes OUT interrupt endpoints
-   - Recognized natively by Chrome, Firefox, and OS WebAuthn stacks (no driver needed)
-2. **CDC Interface — Debug Serial** *(enabled during development)*
-   - Virtual COM port (`115200` baud) for logging `CTAPHID` commands, errors, and state transitions without stalling browser tests
+## Protocol summary
 
----
+### CTAPHID (`src/ctaphid.c`)
 
-## 3. Protocol Layers
+64-byte init/continuation packets (max payload `1024` bytes, `500 ms` RX timeout, busy rejection via `ERR_CHANNEL_BUSY` during active dispatch).
 
-```text
-Browser / OS WebAuthn
-        │
-        ▼
-  USB OTG FS (TinyUSB)
-        │  64-byte Interrupt IN/OUT (Usage Page 0xF1D0)
-        ▼
-   CTAPHID Layer
-   (init/continuation framing, CID allocation, PING, WINK, MSG, KEEPALIVE)
-        │
-        ▼
-   U2F / CTAP1 APDU Layer
-   (REGISTER, AUTHENTICATE, VERSION)
-        │
-        ▼
-   Crypto & Presence Layer
-   (SHA-256, ECDSA P-256, AES-128 key-handle wrap, PA0 tap + PC13 blink)
-```
-
-### Key CTAPHID Commands
-| Code | Name | Purpose |
+| Code | Command | Notes |
 | :--- | :--- | :--- |
-| `0x03` | `CTAPHID_MSG` | Carries U2F (`CTAP1`) APDU requests/responses |
-| `0x06` | `CTAPHID_INIT` | Allocates a 4-byte channel ID (`CID`) and reports device capabilities |
-| `0x01` | `CTAPHID_PING` | Echo test |
-| `0x08` | `CTAPHID_WINK` | Blinks `PC13` LED to identify device |
-| `0x3B` | `CTAPHID_KEEPALIVE` | Sent every ~100 ms while waiting for user button tap |
-| `0x3F` | `CTAPHID_ERROR` | Protocol framing/busy error response |
+| `0x01` | `CTAPHID_PING` | Single- and multi-packet echo |
+| `0x03` | `CTAPHID_MSG` | Dispatches to U2F APDU handler |
+| `0x06` | `CTAPHID_INIT` | Allocates CID, reports protocol v2, `CAP_WINK` |
+| `0x08` | `CTAPHID_WINK` | 1 s rapid `PC13` blink |
+| `0x3F` | `CTAPHID_ERROR` | Protocol, framing, and busy errors |
 
-### Key U2F (CTAP1) APDU Commands
-| `INS` | Name | Behavior |
-| :--- | :--- | :--- |
-| `0x01` | `U2F_REGISTER` | Generate P-256 keypair, wrap private key into key handle, wait for `PA0` tap, return public key + key handle + attestation cert + signature |
-| `0x02` | `U2F_AUTHENTICATE` | Unwrap/verify key handle + `application` hash, check user presence (`PA0` tap), increment counter, sign `app || presence || counter || challenge` |
-| `0x03` | `U2F_VERSION` | Return ASCII `"U2F_V2"` |
+`CTAPHID_KEEPALIVE` (`0x3B`) is intentionally not sent during CTAP1 `CTAPHID_MSG` requests, since Chromium/Brave drops the subsequent `MSG` response if `0x3B` arrives first.
 
----
+### U2F / CTAP1 (`src/u2f.c`)
 
-## 4. Planned Project Layout
+- **`U2F_VERSION` (`0x03`):** Returns `"U2F_V2"` + `0x9000`.
+- **`U2F_REGISTER` (`0x01`):** Waits for `PA0` tap (15 s timeout -> `0x6985`), generates a P-256 keypair, wraps the private key into a 64-byte stateless key handle, signs with the self-signed P-256 X.509 attestation cert (`include/u2f_attest.h`), and returns `0x05 || 0x04 || pub(64) || 64 || kh(64) || cert || der_sig || 0x9000`.
+- **`U2F_AUTHENTICATE` (`0x02`):** Validates HMAC and unwraps key handle with `app_param` (`0x6A80` on mismatch). Supports `check-only` (`0x07` -> `0x6985`), `enforce-UP` (`0x03`), and `dont-enforce-UP` (`0x08`). Increments the Flash counter and returns `up || counter_be32 || der_sig || 0x9000`.
 
-```text
-Keylet/
-├── platformio.ini          # PlatformIO config (blackpill_f411ce, stm32cube)
-├── SPEC.md                 # Architecture & protocol spec
-├── include/
-│   ├── board.h             # Pin definitions & clock/HAL helpers
-│   ├── tusb_config.h       # TinyUSB configuration (HID + CDC)
-│   └── stm32f4xx_hal_conf.h
-├── src/
-│   ├── main.c              # Entry point, clock init, GPIO, USB loop
-│   ├── usb_descriptors.c   # Composite FIDO HID (0xF1D0) + CDC descriptors
-│   ├── ctaphid.c           # CTAPHID packet assembly/reassembly (Milestone 2)
-│   └── u2f.c               # U2F APDU handling & crypto (Milestones 3-4)
-└── lib/
-    └── tinyusb/            # TinyUSB submodule / library (added in Milestone 1)
-```
+Key handle format (64 bytes): `AES-128-CBC(master[0..15], iv=app_param[0..15], priv)` || `HMAC-SHA256(master[16..31], app_param || ct)`.
 
----
+## Flash storage (`src/storage.c`)
 
-## 5. Milestones
+Power-loss-safe A/B ping-pong across **Sector 6 (`0x08040000`)** and **Sector 7 (`0x08060000`)**, 128 KB each:
 
-- [x] **Milestone 1 — Bring-up & USB Enumeration:** 96 MHz/48 MHz clock, `PC13` LED blink, `PA0` button read, TinyUSB composite HID (`0xF1D0`) + CDC debug port visible to Linux (`lsusb`).
-- [x] **Milestone 2 — `CTAPHID` Framing:** Handle `INIT`, `PING`, `WINK`, `ERROR`, and multi-packet reassembly for `MSG` frames.
-- [x] **Milestone 3 — `U2F_VERSION` & Crypto Primitives:** Respond `"U2F_V2"` over `CTAPHID_MSG`; integrate `SHA-256`, `micro-ecc` (P-256), and `AES-128` for key handles; persist counter in Flash.
-- [x] **Milestone 4 — `U2F_REGISTER` & `U2F_AUTHENTICATE`:** Full browser registration and login tested on `webauthn.io` with `PA0` button tap and `KEEPALIVE` blinks.
-- [x] **Milestone 5 — Polish:** Proper `README.md`, Flash counter wear-leveling, optional `RDP` readout protection notes, and optional CTAP2 (FIDO2) upgrade path.
+- Header (64 bytes): `magic ("KEY2")`, `generation`, `master_key (32 B)`, `commit_flag (0x5A5A5A5A)` written last.
+- Log: Append-only 32-bit monotonic counter slots (`~32,752` increments per rollover). On rollover, the inactive bank is written and committed completely before the old bank is erased.
+- Regular `pio run --target upload` only writes lower firmware sectors and preserves registrations.
+- Automatically migrates legacy single-sector V1 Sector 7 headers (`"KEYL"`) into Sector 6 on first boot.
 
----
+## Security notes
 
-## 6. Flash Persistence & Security Notes
+- `crypto_memzero()` uses a `volatile uint8_t *` loop plus a compiler memory barrier (`__attribute__((noinline))`) to prevent dead-store elimination of stack secrets.
+- `crypto_rng_init()` seeds a SHA-256 counter DRBG with `UID_BASE`, `HAL_GetTick()`, `SysTick->VAL`, and 64 bits of ADC1 internal temp sensor (CH18) LSB noise. This is still a hobby PRNG, not a certified TRNG.
+- AES-128 uses standard S-box tables (minimal cache-timing exposure on Cortex-M4 without D-cache, though not bitsliced).
+- Enabling STM32 `RDP` Level 1 blocks casual SWD dumping of Sectors 6 and 7; reverting to Level 0 triggers a full mass erase.
 
-- **Sector 7 (`0x08060000`, 128 KB):** Stores a 64-byte header (`"KEYL"` magic + 32-byte device master key) followed by an append-only log of 32-bit monotonic counters (`~32,752` increments before a sector erase/compaction). Regular `pio run --target upload` updates firmware in Sectors 0–2 and preserves registrations.
-- **USB Serial Number:** Derived dynamically from the STM32F411 96-bit `UID_BASE` (`0x1FFF7A10`, 24 hex characters).
-- **Optional Flash Readout Protection (`RDP` Level 1):** Can be enabled via STM32CubeProgrammer or OpenOCD to block casual SWD dumping of Sector 7's master key. Reverting `RDP` Level 1 back to Level 0 triggers a **full mass erase** (wiping the master key and counter).
-- **CTAP2 (FIDO2) Upgrade Path:** The existing `CTAPHID` framing layer, `SHA-256`, `AES-128`, `micro-ecc` P-256, and Sector 7 storage can be reused directly. Adding passkeys requires `CTAPHID_CBOR` (`0x10`), a minimal CBOR encoder/decoder, `KEEPALIVE` during `CBOR` requests, discoverable credential records in Flash, and optional `ClientPIN` (`ECDH` + `HMAC-SHA256`).
+## Future upgrade path: CTAP2 (FIDO2)
+
+The existing `CTAPHID`, `SHA-256`, `AES-128`, `micro-ecc` P-256, and A/B Flash layers can be reused directly. Passkeys require `CTAPHID_CBOR` (`0x10`), a minimal CBOR codec, `KEEPALIVE` during `CBOR` requests, discoverable credential storage in Flash, and optional `ClientPIN` (`ECDH` + `HMAC-SHA256`).
