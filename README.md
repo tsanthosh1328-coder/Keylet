@@ -54,6 +54,10 @@ Keylet works as a plug-and-play USB security key and passkey on **Linux, Windows
 
 Tested on **Brave** at **webauthn.io** and **GitHub** (create a 4+ character device PIN when first prompted, then tap `PA0`).
 
+## Flash protection (optional)
+
+To block SWD Flash dumps with STM32 RDP Level 1 (and revert/erase the board later), follow [tools/RDP.md](tools/RDP.md). Do not enable RDP Level 2 (`0xCC`), which is permanent.
+
 ## Built with
 
 - [PlatformIO](https://platformio.org/) (`stm32cube`)
